@@ -13,6 +13,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { computeAggregateCost, computeTurnCost, loadPricingConfig } from './pricing.mjs';
 
 export const ID_RE = /^[0-9a-f-]{8,}$/i;
 const UUID_FIND_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -1613,12 +1614,14 @@ export async function analyzeConversation(appData, convId, options = {}) {
   let cumulativeInputTokens = 0;
   let cumulativeCachedTokens = 0;
   let cumulativeOutputTokens = 0;
+  const pricingConfig = loadPricingConfig();
   const modelUsageMap = new Map();
+  const ownModelUsageMap = new Map();
   let lastTranscriptModelSlug = '';
 
-  const addModelUsage = (rawSlug, inp, cache, out, isSubagent = false, turnDelta = 1) => {
+  const addModelEntry = (targetMap, rawSlug, inp, cache, out, costInfo, isSubagent = false, turnDelta = 1) => {
     const slug = normalizeModelSlug(rawSlug) || 'unknown';
-    let entry = modelUsageMap.get(slug);
+    let entry = targetMap.get(slug);
     if (!entry) {
       entry = {
         id: slug,
@@ -1631,8 +1634,16 @@ export async function analyzeConversation(appData, convId, options = {}) {
         totalInputTokens: 0,
         outputTokens: 0,
         totalTokens: 0,
+        costUsd: 0,
+        inputCostUsd: 0,
+        cachedCostUsd: 0,
+        outputCostUsd: 0,
+        cacheSavingsUsd: 0,
+        pricingKey: costInfo.pricingKey,
+        isFallbackPricing: costInfo.isFallback,
+        rates: costInfo.rates,
       };
-      modelUsageMap.set(slug, entry);
+      targetMap.set(slug, entry);
     }
     entry.turns += turnDelta;
     if (isSubagent) entry.subagentTurns += turnDelta;
@@ -1642,6 +1653,11 @@ export async function analyzeConversation(appData, convId, options = {}) {
     entry.totalInputTokens += inp + cache;
     entry.outputTokens += out;
     entry.totalTokens += inp + cache + out;
+    entry.costUsd += costInfo.costUsd;
+    entry.inputCostUsd += costInfo.inputCostUsd;
+    entry.cachedCostUsd += costInfo.cachedCostUsd;
+    entry.outputCostUsd += costInfo.outputCostUsd;
+    entry.cacheSavingsUsd += costInfo.cacheSavingsUsd;
   };
 
   for (const idx of plannerIndices) {
@@ -1654,20 +1670,19 @@ export async function analyzeConversation(appData, convId, options = {}) {
     cumulativeOutputTokens += out;
     const slug = normalizeModelSlug(st.model || '') || modelInfo.modelId || '';
     if (slug) lastTranscriptModelSlug = slug;
-    addModelUsage(slug, inp, cache, out, false, 1);
+    const turnCost = computeTurnCost(slug, inp, cache, out, pricingConfig);
+    addModelEntry(modelUsageMap, slug, inp, cache, out, turnCost, false, 1);
+    addModelEntry(ownModelUsageMap, slug, inp, cache, out, turnCost, false, 1);
   }
 
   for (const sub of spawnedSubagents) {
     if (sub.stats && sub.stats.turns > 0) {
       const subSlug = sub.stats.modelId || (sub.model && sub.model !== 'inherit' ? sub.model : lastTranscriptModelSlug || modelInfo.modelId);
-      addModelUsage(
-        subSlug,
-        sub.stats.inputTokens || 0,
-        sub.stats.cachedTokens || 0,
-        sub.stats.outputTokens || 0,
-        true,
-        sub.stats.turns
-      );
+      const subInp = sub.stats.inputTokens || 0;
+      const subCache = sub.stats.cachedTokens || 0;
+      const subOut = sub.stats.outputTokens || 0;
+      const subCost = computeAggregateCost(subSlug, subInp, subCache, subOut, sub.stats.turns, pricingConfig);
+      addModelEntry(modelUsageMap, subSlug, subInp, subCache, subOut, subCost, true, sub.stats.turns);
     }
   }
 
@@ -1680,6 +1695,28 @@ export async function analyzeConversation(appData, convId, options = {}) {
       tokenPercent: totalUsageTokens > 0 ? Number(((m.totalTokens / totalUsageTokens) * 100).toFixed(1)) : 0,
     }))
     .sort((a, b) => b.totalTokens - a.totalTokens || b.turns - a.turns);
+  const ownModelUsage = [...ownModelUsageMap.values()];
+
+  const cost = modelUsage.reduce(
+    (acc, m) => {
+      acc.totalUsd += m.costUsd;
+      acc.inputUsd += m.inputCostUsd;
+      acc.cachedUsd += m.cachedCostUsd;
+      acc.outputUsd += m.outputCostUsd;
+      acc.cacheSavingsUsd += m.cacheSavingsUsd;
+      return acc;
+    },
+    {
+      currency: pricingConfig.currency || 'USD',
+      totalUsd: 0,
+      inputUsd: 0,
+      cachedUsd: 0,
+      outputUsd: 0,
+      cacheSavingsUsd: 0,
+      pricingUpdatedAt: pricingConfig.updatedAt,
+      pricingVersion: pricingConfig.version,
+    }
+  );
 
   const resolvedModelId = modelInfo.modelId || lastTranscriptModelSlug;
   const resolvedModelLabel = resolvedModelId ? formatModelLabel(resolvedModelId) : modelInfo.modelLabel;
@@ -1952,6 +1989,21 @@ export async function analyzeConversation(appData, convId, options = {}) {
     ? Number(((cumulativeCachedTokens / cumulativeInputTokens) * 100).toFixed(1))
     : 0;
   const caveman = computeCavemanSavings(steps, customizations);
+  const rateSource = ownModelUsage.length > 0 ? ownModelUsage : modelUsage;
+  let cmOutTok = 0;
+  let cmOutCost = 0;
+  let cmFallbackOutRate = 0;
+  for (const m of rateSource) {
+    cmOutTok += Number(m.outputTokens) || 0;
+    cmOutCost += Number(m.outputCostUsd) || 0;
+    if (!cmFallbackOutRate && typeof m.rates?.output === 'number') {
+      cmFallbackOutRate = m.rates.output;
+    }
+  }
+  const cmEffOutRate = cmOutTok > 0 && cmOutCost > 0
+    ? (cmOutCost / cmOutTok) * 1_000_000
+    : cmFallbackOutRate;
+  caveman.savedUsd = ((caveman.grossSavedTokens || 0) / 1_000_000) * cmEffOutRate;
 
   return {
     conversationId: convId,
@@ -1982,6 +2034,7 @@ export async function analyzeConversation(appData, convId, options = {}) {
       sessionCacheHitRatio,
       cumulativeOutputTokens,
     },
+    cost,
     compaction: {
       count: checkpoints.length,
       totalSavedTokens: checkpoints.reduce((a, c) => a + c.savedTokens, 0),
@@ -2020,6 +2073,7 @@ export async function analyzeConversation(appData, convId, options = {}) {
       customAgents: customizations.customAgents,
       spawnedSubagents,
       modelUsage,
+      ownModelUsage,
       artifacts,
       turnsHistory,
       plugins: customizations.plugins,
@@ -2029,6 +2083,143 @@ export async function analyzeConversation(appData, convId, options = {}) {
       path: activeTranscriptPath,
       mtime: transcriptMtime,
       size: transcriptSize,
+      activeMtime: hasFull ? fullStat.mtime : Math.max(0, compactStat.mtime),
+      activeSize: hasFull ? Math.max(0, fullStat.size) : Math.max(0, compactStat.size),
     },
+  };
+}
+
+let globalCavemanCache = { checkedAt: 0, active: false };
+function isGlobalCavemanRuleActive() {
+  const now = Date.now();
+  if (now - globalCavemanCache.checkedAt < 10_000) return globalCavemanCache.active;
+  const configDir = join(homedir(), '.gemini', 'config');
+  const ruleExists = existsSync(join(configDir, 'plugins', 'caveman', 'rules', 'AGENTS.md'));
+  let active = false;
+  if (ruleExists) {
+    const disabledMap = readConfigDisabledMap(configDir);
+    active = disabledMap.get('caveman') !== false;
+  }
+  globalCavemanCache = { checkedAt: now, active };
+  return active;
+}
+
+/**
+ * Lightweight single-pass usage & cost summary for historical SQLite backfill.
+ */
+export function summarizeConversationUsage(appData, convId, pricingConfig = loadPricingConfig()) {
+  if (!appData || !convId || !ID_RE.test(convId)) return null;
+  const logsDir = join(appData, 'brain', convId, '.system_generated', 'logs');
+  const fullPath = join(logsDir, 'transcript_full.jsonl');
+  const compactPath = join(logsDir, 'transcript.jsonl');
+  const fullStat = statOf(fullPath);
+  const compactStat = statOf(compactPath);
+  const targetPath = fullStat.isFile && fullStat.size >= 0
+    ? fullPath
+    : compactStat.isFile && compactStat.size >= 0
+      ? compactPath
+      : '';
+  if (!targetPath) return null;
+
+  const targetStat = targetPath === fullPath ? fullStat : compactStat;
+  let text = '';
+  try {
+    text = readFileSync(targetPath, 'utf-8');
+  } catch {
+    return null;
+  }
+
+  let fallbackModel = '';
+  let fallbackChecked = false;
+  const resolveFallbackModel = () => {
+    if (!fallbackChecked) {
+      fallbackChecked = true;
+      fallbackModel = detectConversationModel(appData, convId).modelId || '';
+    }
+    return fallbackModel;
+  };
+
+  const ownMap = new Map();
+  let lastStepAt = null;
+  let cavemanMode = isGlobalCavemanRuleActive() ? 'caveman' : 'off';
+  let cavemanSavedTokens = 0;
+  let cavemanSavedUsd = 0;
+
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let s;
+    try {
+      s = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (s.created_at) lastStepAt = s.created_at;
+    if (s.type === 'USER_INPUT') {
+      cavemanMode = detectCavemanModeDirective(s.content, cavemanMode);
+      continue;
+    }
+    if (s.type !== 'PLANNER_RESPONSE') continue;
+
+    const inp = s.input_tokens || 0;
+    const cache = s.cache_read_tokens || 0;
+    const out = s.output_tokens || 0;
+    if (inp + cache <= 0) continue;
+
+    const slug = normalizeModelSlug(s.model || '') || resolveFallbackModel() || 'unknown';
+    const turnCost = computeTurnCost(slug, inp, cache, out, pricingConfig);
+
+    const rate = CAVEMAN_RATES[cavemanMode] || 0;
+    if (rate > 0 && typeof s.content === 'string' && s.content.trim()) {
+      const { proseTok, codeTok } = splitFencedCodeAndProse(s.content);
+      const exactReplies = out > 0 ? splitPlannerOutput(s, out).replies : 0;
+      const estSum = proseTok + codeTok;
+      let replyProseTok = proseTok;
+      if (exactReplies > 0 && estSum > 0) {
+        replyProseTok = Math.round((exactReplies * proseTok) / estSum);
+      }
+      const savedTok = Math.round(replyProseTok * (rate / (1 - rate)));
+      if (savedTok > 0) {
+        cavemanSavedTokens += savedTok;
+        cavemanSavedUsd += (savedTok / 1_000_000) * (turnCost.rates?.output || 0);
+      }
+    }
+
+    let entry = ownMap.get(slug);
+    if (!entry) {
+      entry = {
+        id: slug,
+        label: slug === 'unknown' ? 'Unknown model' : formatModelLabel(slug),
+        turns: 0,
+        inputTokens: 0,
+        cachedTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        costUsd: 0,
+        inputCostUsd: 0,
+        cachedCostUsd: 0,
+        outputCostUsd: 0,
+      };
+      ownMap.set(slug, entry);
+    }
+    entry.turns += 1;
+    entry.inputTokens += inp;
+    entry.cachedTokens += cache;
+    entry.outputTokens += out;
+    entry.totalTokens += inp + cache + out;
+    entry.costUsd += turnCost.costUsd;
+    entry.inputCostUsd += turnCost.inputCostUsd;
+    entry.cachedCostUsd += turnCost.cachedCostUsd;
+    entry.outputCostUsd += turnCost.outputCostUsd;
+  }
+
+  return {
+    conversationId: convId,
+    transcriptMtime: targetStat.mtime,
+    transcriptSize: targetStat.size,
+    pricingVersion: pricingConfig.version,
+    ownModelUsage: [...ownMap.values()],
+    cavemanSavedTokens,
+    cavemanSavedUsd,
+    lastStepAt,
   };
 }

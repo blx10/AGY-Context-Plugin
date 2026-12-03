@@ -31,7 +31,8 @@
     snap: null,
     workspaces: [],
     viewMode: localStorage.getItem('context_panel_view') === 'grid' ? 'grid' : 'bar',
-    fallbackConvId: new URLSearchParams(location.search).get('conversationId') || '',
+    costRange: localStorage.getItem('context_panel_cost_range') === 'all' ? 'all' : '30d',
+    lastConvId: '',
     expandedInline: new Set(), // 'agent' | 'tools'
     hoverKey: null,
     timer: null,
@@ -98,6 +99,15 @@
   function fmtPct(tokens, limit) {
     if (!limit) return '0.0%';
     return `${((tokens / limit) * 100).toFixed(1)}%`;
+  }
+
+  function fmtUsd(amount) {
+    const v = Number(amount) || 0;
+    if (v <= 0) return '$0.00';
+    if (v < 0.0001) return '<$0.0001';
+    if (v < 0.01) return `$${v.toFixed(4)}`;
+    if (v < 1) return `$${v.toFixed(3)}`;
+    return `$${v.toFixed(2)}`;
   }
 
   const OPEN_ICON =
@@ -206,6 +216,202 @@
     $('view-grid-btn').setAttribute('aria-pressed', String(isGrid));
   }
 
+  function computeEfficiencyAndGuidance(snap) {
+    const cache = snap.cache || {};
+    const cats = snap.categories || {};
+    const details = snap.details || {};
+    const limit = snap.contextLimit || 1048576;
+    const used = Number(snap.usedTokens) || 0;
+    const usedPct = Number(snap.usedPercent) || 0;
+    const turns = Number(snap.plannerTurnCount) || 0;
+    const hasSessionCache = typeof cache.sessionCacheHitRatio === 'number' && turns > 1;
+    const lastHit = Number(cache.cacheHitRatio) || 0;
+    const effHit = hasSessionCache ? Number(cache.sessionCacheHitRatio) : lastHit;
+
+    // Estimated USD saved by prompt caching across models used in this session
+    let cacheSavedUsd = 0;
+    for (const m of details.modelUsage || []) {
+      const r = m.rates || {};
+      const cached = Number(m.cachedTokens) || 0;
+      if (cached > 0 && typeof r.input === 'number' && typeof r.cachedInput === 'number') {
+        cacheSavedUsd += (cached / 1_000_000) * Math.max(0, r.input - r.cachedInput);
+      }
+    }
+
+    const staticOverhead =
+      (cats.rulesFiles || 0) +
+      (cats.mcpTools || 0) +
+      (cats.mcpInstructions || 0) +
+      (cats.skills || 0);
+    const toolShare = used > 0 ? (cats.toolCalls || 0) / used : 0;
+    const sinceLastCache = cats.sinceLastCache || 0;
+
+    // 0-100 efficiency score blending cache reuse, remaining headroom, tool footprint, and static overhead
+    let score = 100;
+    if (turns >= 2) {
+      score -= Math.max(0, 90 - effHit) * 0.45;
+    }
+    if (usedPct > 65) {
+      score -= (usedPct - 65) * 1.1;
+    }
+    if (toolShare > 0.35 && used > 20000) {
+      score -= (toolShare - 0.35) * 35;
+    }
+    if (staticOverhead > 20000) {
+      score -= Math.min(18, ((staticOverhead - 20000) / 10000) * 4);
+    }
+    score = Math.max(5, Math.min(100, Math.round(score)));
+
+    const scoreTone = score >= 60 ? 'good' : score >= 40 ? 'warn' : 'bad';
+    const scoreLabel =
+      score >= 80 ? 'Optimal' : score >= 60 ? 'Good' : score >= 40 ? 'Watch' : 'High burn';
+
+    const tips = [];
+
+    if (usedPct >= 85) {
+      tips.push({
+        tone: 'bad',
+        title: `Context at ${usedPct}% (${fmtTok(snap.freeTokens)} left)`,
+        detail: 'Run /compact or start a new session soon to avoid heavy truncation and cache misses.',
+      });
+    } else if (usedPct >= 70) {
+      tips.push({
+        tone: 'warn',
+        title: `Context at ${usedPct}% (${fmtTok(snap.freeTokens)} left)`,
+        detail: 'Good checkpoint to /compact before starting a large new subtask.',
+      });
+    }
+
+    if (turns >= 3 && effHit < 60) {
+      tips.push({
+        tone: 'warn',
+        title: `Low session cache hit (${effHit}%)`,
+        detail: 'Avoid switching models or editing always-on rules/MCP servers mid-thread so prefixes stay cached.',
+      });
+    }
+
+    if (sinceLastCache >= 15000) {
+      tips.push({
+        tone: 'warn',
+        title: `Heavy uncached spike (+${fmtTok(sinceLastCache)} last turn)`,
+        detail: 'Keep file reads and command outputs targeted to preserve prompt cache reuse.',
+        targetSec: hasSectionItems('sec-tools', details) ? 'sec-tools' : '',
+      });
+    }
+
+    if (toolShare >= 0.45 && used >= 30000) {
+      tips.push({
+        tone: 'warn',
+        title: `Tool outputs use ${Math.round(toolShare * 100)}% of context`,
+        detail: 'Large command logs or full-file reads dominate history; inspect heaviest calls below.',
+        targetSec: hasSectionItems('sec-tools', details) ? 'sec-tools' : '',
+      });
+    }
+
+    if (staticOverhead >= 25000) {
+      const heavyRules = (cats.rulesFiles || 0) >= (cats.mcpTools || 0) + (cats.mcpInstructions || 0);
+      const target = heavyRules
+        ? (hasSectionItems('sec-rules', details) ? 'sec-rules' : '')
+        : (hasSectionItems('sec-mcp', details) ? 'sec-mcp' : '');
+      tips.push({
+        tone: 'warn',
+        title: `Always-on overhead: ${fmtTok(staticOverhead)} (${fmtPct(staticOverhead, limit)})`,
+        detail: 'Disable unused MCP servers or move rare rules to on-demand triggers to reclaim quota.',
+        targetSec: target,
+      });
+    }
+
+    if (tips.length === 0) {
+      tips.push({
+        tone: 'good',
+        title: turns <= 1
+          ? `Fresh session · ${fmtTok(snap.freeTokens)} headroom`
+          : `Efficient quota usage · ${effHit}% cache hit`,
+        detail: cacheSavedUsd > 0.001
+          ? `Caching saved ~${fmtUsd(cacheSavedUsd)} this session; keep working in this thread until ~70% full.`
+          : 'Prefix cache is warm and context pressure is low; safe to continue in this thread.',
+      });
+    }
+
+    return {
+      lastHit,
+      effHit,
+      hasSessionCache,
+      cacheSavedUsd,
+      score,
+      scoreTone,
+      scoreLabel,
+      tips: tips.slice(0, 2),
+      staticOverhead,
+    };
+  }
+
+  function renderTopEfficiency(snap) {
+    const kpiGrid = $('kpi-grid');
+    const guidanceBox = $('guidance-box');
+    if (!kpiGrid || !guidanceBox) return;
+
+    const cache = snap.cache || {};
+    const usedPct = Number(snap.usedPercent) || 0;
+    const eff = computeEfficiencyAndGuidance(snap);
+
+    const cacheTone = eff.effHit >= 75 ? 'good' : eff.effHit >= 50 ? 'warn' : 'bad';
+    const headroomTone = usedPct >= 85 ? 'bad' : usedPct >= 70 ? 'warn' : 'good';
+    const cacheSub = eff.hasSessionCache
+      ? `${eff.effHit}% sess · ${fmtTok(cache.cachedTokens || 0)}`
+      : cache.lastPromptTokens > 0
+        ? `${fmtTok(cache.cachedTokens || 0)} cached`
+        : 'turn 1 pending';
+
+    const limitLabel = fmtLimit(snap.contextLimit || 1048576);
+    const estTurnsLeft = snap.plannerTurnCount > 0 && (snap.categories?.sinceLastCache || 0) > 0
+      ? Math.max(0, Math.floor((snap.freeTokens || 0) / Math.max(1500, snap.categories.sinceLastCache)))
+      : null;
+    const headroomSub = estTurnsLeft !== null && estTurnsLeft < 99
+      ? `of ${limitLabel} · ~${estTurnsLeft}t`
+      : `of ${limitLabel} limit`;
+
+    const savedSub = snap.cost?.totalUsd > 0
+      ? `vs ${fmtUsd(snap.cost.totalUsd)} spent`
+      : 'prompt cache';
+
+    kpiGrid.innerHTML = `
+      <div class="kpi-card" title="Last turn: ${eff.lastHit}% (${fmtTok(cache.cachedTokens || 0)} / ${fmtTok(cache.lastPromptTokens || 0)})${eff.hasSessionCache ? ` · Session: ${eff.effHit}%` : ''}">
+        <span class="kpi-label">Cache hit</span>
+        <span class="kpi-val num tone-${cacheTone}">${eff.lastHit}%</span>
+        <span class="kpi-sub num">${esc(cacheSub)}</span>
+      </div>
+      <div class="kpi-card" title="Remaining context budget before hitting ${limitLabel}">
+        <span class="kpi-label">Quota left</span>
+        <span class="kpi-val num tone-${headroomTone}">${fmtTok(snap.freeTokens)}</span>
+        <span class="kpi-sub num">${esc(headroomSub)}</span>
+      </div>
+      <div class="kpi-card" title="Weighted score from cache hit rate, remaining headroom, tool footprint, and static overhead (${fmtTok(eff.staticOverhead)})">
+        <span class="kpi-label">Efficiency</span>
+        <span class="kpi-val num tone-${eff.scoreTone}">${eff.score}/100</span>
+        <span class="kpi-sub">${esc(eff.scoreLabel)}</span>
+      </div>
+      <div class="kpi-card" title="Estimated API cost avoided in this session via prompt caching">
+        <span class="kpi-label">Cache saved</span>
+        <span class="kpi-val num tone-good">${esc(fmtUsd(eff.cacheSavedUsd))}</span>
+        <span class="kpi-sub num">${esc(savedSub)}</span>
+      </div>
+    `;
+
+    guidanceBox.classList.toggle('hidden', eff.tips.length === 0);
+    guidanceBox.innerHTML = eff.tips
+      .map((tip) => {
+        const clickable = Boolean(tip.targetSec);
+        return `
+          <div class="guidance-item tone-${tip.tone}${clickable ? ' clickable' : ''}"${clickable ? ` data-target="${esc(tip.targetSec)}" role="button" tabindex="0"` : ''}>
+            <span class="guidance-title">${esc(tip.title)}</span>
+            <span class="guidance-detail">${esc(tip.detail)}</span>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
   function renderCategoryRows(snap) {
     const limit = snap.contextLimit || 1048576;
     const cats = snap.categories;
@@ -214,7 +420,7 @@
     const activeHtml = [];
     for (const c of CATEGORIES) {
       const val = cats[c.key] || 0;
-      if (!c.always && val === 0) continue;
+      if (val === 0 && !c.always) continue;
 
       const isExpand = Boolean(c.expandGroup);
       const isExpanded = isExpand && state.expandedInline.has(c.expandGroup);
@@ -241,13 +447,13 @@
 
       if (c.key === 'agentResponses' && isExpanded) {
         activeHtml.push(`
-          <div class="cat-row sub">
+          <div class="cat-row sub sub-span">
             <span class="swatch" style="background:${c.color}"></span>
             <span class="cat-label-wrap"><span class="cat-label">Replies</span></span>
             <span class="cat-tok num">${fmtTok(cats.agentReplies)}</span>
             <span class="cat-pct num">${fmtPct(cats.agentReplies, limit)}</span>
           </div>
-          <div class="cat-row sub">
+          <div class="cat-row sub sub-span">
             <span class="swatch" style="background:${c.color}"></span>
             <span class="cat-label-wrap"><span class="cat-label">Thinking / reasoning</span></span>
             <span class="cat-tok num">${fmtTok(cats.agentThinking)}</span>
@@ -257,13 +463,13 @@
       }
       if (c.key === 'toolCalls' && isExpanded) {
         activeHtml.push(`
-          <div class="cat-row sub">
+          <div class="cat-row sub sub-span">
             <span class="swatch" style="background:${c.color}"></span>
             <span class="cat-label-wrap"><span class="cat-label">Tool outputs</span></span>
             <span class="cat-tok num">${fmtTok(cats.toolCallOutputs)}</span>
             <span class="cat-pct num">${fmtPct(cats.toolCallOutputs, limit)}</span>
           </div>
-          <div class="cat-row sub">
+          <div class="cat-row sub sub-span">
             <span class="swatch" style="background:${c.color}"></span>
             <span class="cat-label-wrap"><span class="cat-label">Tool arguments</span></span>
             <span class="cat-tok num">${fmtTok(cats.toolCallArgs)}</span>
@@ -274,57 +480,153 @@
     }
     $('rows-active').innerHTML = activeHtml.join('');
 
-    $('rows-window').innerHTML = `
-      <div class="cat-row muted-row" title="Uncached tokens sent on the latest planner turn">
-        <span class="swatch" style="background:var(--c-cache-delta)"></span>
-        <span class="cat-label-wrap"><span class="cat-label">Since last cache</span></span>
-        <span class="cat-tok num">${fmtTok(cats.sinceLastCache)}</span>
-        <span class="cat-pct num">${fmtPct(cats.sinceLastCache, limit)}</span>
-      </div>
-      <div class="cat-row muted-row">
-        <span class="swatch" style="background:var(--c-free)"></span>
-        <span class="cat-label-wrap"><span class="cat-label">Free space</span></span>
-        <span class="cat-tok num">${fmtTok(snap.freeTokens)}</span>
-        <span class="cat-pct num">${fmtPct(snap.freeTokens, limit)}</span>
-      </div>
-    `;
+    const chips = [
+      `<span class="cat-chip" title="Uncached tokens sent on the latest planner turn"><span class="cat-chip-dot" style="background:var(--c-cache-delta)"></span>Uncached <span class="cat-chip-val num">${fmtTok(cats.sinceLastCache)}</span></span>`,
+      `<span class="cat-chip" title="Remaining context window capacity"><span class="cat-chip-dot" style="background:var(--c-free)"></span>Free <span class="cat-chip-val num">${fmtTok(snap.freeTokens)}</span> (${fmtPct(snap.freeTokens, limit)})</span>`,
+    ];
 
-    const defRows = [];
     if (cats.mcpDeferred > 0) {
       const target = hasSectionItems('sec-mcp', details);
-      defRows.push(`
-        <div class="cat-row muted-row${target ? ' clickable' : ''}"${target ? ' data-target="sec-mcp" role="button" tabindex="0"' : ''} title="Lazy MCP tool schemas on disk (0 active tokens until read)">
-          <span class="swatch" style="background:var(--c-mcp);opacity:0.45"></span>
-          <span class="cat-label-wrap"><span class="cat-label">MCP tools (deferred)</span></span>
-          <span class="cat-tok num">${fmtTok(cats.mcpDeferred)}</span>
-          <span class="cat-pct num"></span>
-        </div>
-      `);
+      chips.push(
+        `<span class="cat-chip${target ? ' clickable' : ''}"${target ? ' data-target="sec-mcp" role="button" tabindex="0"' : ''} title="Lazy MCP tool schemas on disk (0 active tokens until read)"><span class="cat-chip-dot" style="background:var(--c-mcp);opacity:0.55"></span>MCP def <span class="cat-chip-val num">${fmtTok(cats.mcpDeferred)}</span></span>`
+      );
     }
     if (cats.skillsDeferred > 0) {
       const target = hasSectionItems('sec-skills', details);
-      defRows.push(`
-        <div class="cat-row muted-row${target ? ' clickable' : ''}"${target ? ' data-target="sec-skills" role="button" tabindex="0"' : ''} title="Unread SKILL.md bodies held on disk via progressive disclosure">
-          <span class="swatch" style="background:var(--c-skills);opacity:0.45"></span>
-          <span class="cat-label-wrap"><span class="cat-label">Skills (deferred)</span></span>
-          <span class="cat-tok num">${fmtTok(cats.skillsDeferred)}</span>
-          <span class="cat-pct num"></span>
-        </div>
-      `);
+      chips.push(
+        `<span class="cat-chip${target ? ' clickable' : ''}"${target ? ' data-target="sec-skills" role="button" tabindex="0"' : ''} title="Unread SKILL.md bodies held on disk via progressive disclosure"><span class="cat-chip-dot" style="background:var(--c-skills);opacity:0.55"></span>Skills def <span class="cat-chip-val num">${fmtTok(cats.skillsDeferred)}</span></span>`
+      );
     }
     if (cats.rulesDeferred > 0) {
       const target = hasSectionItems('sec-rules', details);
-      defRows.push(`
-        <div class="cat-row muted-row${target ? ' clickable' : ''}"${target ? ' data-target="sec-rules" role="button" tabindex="0"' : ''} title="On-demand rule files not yet triggered">
-          <span class="swatch" style="background:var(--c-rules);opacity:0.45"></span>
-          <span class="cat-label-wrap"><span class="cat-label">Rules (deferred)</span></span>
-          <span class="cat-tok num">${fmtTok(cats.rulesDeferred)}</span>
-          <span class="cat-pct num"></span>
-        </div>
-      `);
+      chips.push(
+        `<span class="cat-chip${target ? ' clickable' : ''}"${target ? ' data-target="sec-rules" role="button" tabindex="0"' : ''} title="On-demand rule files not yet triggered"><span class="cat-chip-dot" style="background:var(--c-rules);opacity:0.55"></span>Rules def <span class="cat-chip-val num">${fmtTok(cats.rulesDeferred)}</span></span>`
+      );
     }
-    $('deferred-divider').classList.toggle('hidden', defRows.length === 0);
-    $('rows-deferred').innerHTML = defRows.join('');
+
+    $('rows-footer').innerHTML = chips.join('');
+  }
+
+  function renderTotalCost(snap) {
+    const tc = snap?.totalCost;
+    const showTotalCost = Boolean(tc && (tc.sessionCount > 0 || tc.totalTokens > 0));
+    $('sec-total-cost').classList.toggle('hidden', !showTotalCost);
+    if (!showTotalCost) return false;
+
+    const allTime = tc.allTime || tc;
+    const last30 = tc.last30Days || null;
+    const activeRange = last30 && state.costRange === '30d' ? '30d' : 'all';
+    const active = activeRange === '30d' && last30 ? last30 : allTime;
+
+    $('count-total-cost').innerHTML = last30
+      ? `30d <span class="cost-val">${esc(fmtUsd(last30.totalCostUsd))}</span> · All <span class="cost-val">${esc(fmtUsd(allTime.totalCostUsd))}</span>`
+      : `${allTime.sessionCount} ${allTime.sessionCount === 1 ? 'session' : 'sessions'} · ${fmtTok(allTime.totalTokens)} · <span class="cost-val">${esc(fmtUsd(allTime.totalCostUsd))}</span>`;
+
+    const periodPrompt = (p) => (p.inputTokens || 0) + (p.cachedTokens || 0);
+    const periodCachePct = (p) => {
+      if (typeof p.cacheHitRatio === 'number') return p.cacheHitRatio;
+      const tot = periodPrompt(p);
+      return tot > 0 ? Number(((p.cachedTokens / tot) * 100).toFixed(1)) : 0;
+    };
+
+    const compareCards = last30
+      ? `
+        <div class="cost-compare" role="group" aria-label="Cost period selection">
+          <button type="button" class="cost-card${activeRange === '30d' ? ' active' : ''}" data-cost-range="30d" aria-pressed="${activeRange === '30d'}">
+            <span class="cost-card-head">
+              <span>Last 30 days</span>
+              <span class="num">${last30.sessionCount}s</span>
+            </span>
+            <span class="cost-card-val num">${esc(fmtUsd(last30.totalCostUsd))}</span>
+            <span class="cost-card-sub num">${fmtTok(last30.totalTokens)} · ${periodCachePct(last30)}% cache · ${fmtUsd((last30.totalCostUsd || 0) / 30)}/d</span>
+            ${(last30.cavemanSavedUsd || 0) > 0 ? `<span class="caveman-cost-pill num">Caveman ~${esc(fmtUsd(last30.cavemanSavedUsd))} saved</span>` : ''}
+          </button>
+          <button type="button" class="cost-card${activeRange === 'all' ? ' active' : ''}" data-cost-range="all" aria-pressed="${activeRange === 'all'}">
+            <span class="cost-card-head">
+              <span>All time</span>
+              <span class="num">${allTime.sessionCount}s</span>
+            </span>
+            <span class="cost-card-val num">${esc(fmtUsd(allTime.totalCostUsd))}</span>
+            <span class="cost-card-sub num">${fmtTok(allTime.totalTokens)} · ${periodCachePct(allTime)}% cache · ${allTime.totalTurns}t</span>
+            ${(allTime.cavemanSavedUsd || 0) > 0 ? `<span class="caveman-cost-pill num">Caveman ~${esc(fmtUsd(allTime.cavemanSavedUsd))} saved</span>` : ''}
+          </button>
+        </div>
+      `
+      : '';
+
+    const periodLabel = activeRange === '30d' ? 'last 30 days' : 'all time';
+    const modelRows = (active.byModel || [])
+      .map((m) => `
+        <div class="item-row" title="in ${fmtTok(m.inputTokens)} · cache ${fmtTok(m.cachedTokens)} · out ${fmtTok(m.outputTokens)} · ${m.sessions} ${m.sessions === 1 ? 'session' : 'sessions'}">
+          <div class="item-main">
+            <span class="item-name">${esc(m.label)}</span>
+            <span class="badge">${m.turns} ${m.turns === 1 ? 'turn' : 'turns'}</span>
+          </div>
+          <div class="item-right">
+            <span class="item-tok num">${fmtTok(m.totalTokens)}</span>
+            <span class="item-cost num">${esc(fmtUsd(m.costUsd))}</span>
+          </div>
+        </div>
+      `)
+      .join('');
+
+    $('body-total-cost').innerHTML = `
+      ${compareCards}
+      <div class="item-row">
+        <div class="item-main"><span class="item-name">Sessions (${periodLabel})</span></div>
+        <div class="item-right"><span class="item-tok num">${active.sessionCount} ${active.sessionCount === 1 ? 'session' : 'sessions'} · ${active.totalTurns} ${active.totalTurns === 1 ? 'turn' : 'turns'}</span></div>
+      </div>
+      <div class="item-row" title="Uncached input ${fmtTok(active.inputTokens)} · Cache read ${fmtTok(active.cachedTokens)} · Output ${fmtTok(active.outputTokens)}">
+        <div class="item-main"><span class="item-name">Total tokens</span></div>
+        <div class="item-right"><span class="item-tok num">${fmtTok(active.totalTokens)} (in ${fmtTok(active.inputTokens)} · cache ${fmtTok(active.cachedTokens)} · out ${fmtTok(active.outputTokens)})</span></div>
+      </div>
+      <div class="item-row" title="Input ${fmtUsd(active.inputCostUsd)} · Cache ${fmtUsd(active.cachedCostUsd)} · Output ${fmtUsd(active.outputCostUsd)}">
+        <div class="item-main"><span class="item-name">Est. API cost</span></div>
+        <div class="item-right"><span class="item-cost num">${esc(fmtUsd(active.totalCostUsd))}</span></div>
+      </div>
+      ${(active.cavemanSavedUsd || 0) > 0 || (active.cavemanSavedTokens || 0) > 0 ? `
+      <div class="item-row" title="Estimated output API cost avoided by Caveman across ${periodLabel}">
+        <div class="item-main">
+          <span class="item-name">Caveman savings</span>
+          <span class="badge warn">~${fmtTok(active.cavemanSavedTokens || 0)} tok</span>
+        </div>
+        <div class="item-right"><span class="caveman-cost-val num">~${esc(fmtUsd(active.cavemanSavedUsd || 0))}</span></div>
+      </div>` : ''}
+      ${modelRows ? `<div class="total-cost-subhead">By model (${periodLabel})</div>${modelRows}` : ''}
+      <div class="caveman-note">Google API rates (pricing.json) · Stored locally in SQLite</div>
+    `;
+    return true;
+  }
+
+  function computeCavemanUsdSavings(snap) {
+    const cm = snap?.caveman;
+    const models = snap?.details?.modelUsage || [];
+    let totalOutTokens = 0;
+    let totalOutCost = 0;
+    let fallbackOutRate = 0;
+    let inRate = 0;
+    let cachedRate = 0;
+
+    for (const m of models) {
+      totalOutTokens += Number(m.outputTokens) || 0;
+      totalOutCost += Number(m.outputCostUsd) || 0;
+      const r = m.rates || {};
+      if (!fallbackOutRate && typeof r.output === 'number') fallbackOutRate = r.output;
+      if (!inRate && typeof r.input === 'number') inRate = r.input;
+      if (!cachedRate && typeof r.cachedInput === 'number') cachedRate = r.cachedInput;
+    }
+
+    const outRatePer1M = totalOutTokens > 0 && totalOutCost > 0
+      ? (totalOutCost / totalOutTokens) * 1_000_000
+      : fallbackOutRate;
+    const grossSavedUsd = ((Number(cm?.grossSavedTokens) || 0) / 1_000_000) * outRatePer1M;
+    const turns = Math.max(1, Number(snap?.plannerTurnCount) || 1);
+    const overheadUsd =
+      ((Number(cm?.overheadTokens) || 0) / 1_000_000) *
+      (inRate + cachedRate * Math.max(0, turns - 1));
+    const netSavedUsd = grossSavedUsd - overheadUsd;
+
+    return { grossSavedUsd, overheadUsd, netSavedUsd, outRatePer1M };
   }
 
   function renderDetails(snap) {
@@ -338,14 +640,19 @@
     if (modelUsage.length > 0) {
       visibleSections++;
       const totalTurns = modelUsage.reduce((acc, m) => acc + (m.turns || 0), 0);
-      $('count-models').textContent = `${modelUsage.length} ${modelUsage.length === 1 ? 'model' : 'models'} · ${totalTurns} ${totalTurns === 1 ? 'turn' : 'turns'}`;
+      const sessionCost = Number(snap.cost?.totalUsd) || modelUsage.reduce((acc, m) => acc + (m.costUsd || 0), 0);
+      $('count-models').innerHTML = `${modelUsage.length} ${modelUsage.length === 1 ? 'model' : 'models'} · ${totalTurns} ${totalTurns === 1 ? 'turn' : 'turns'} · <span class="cost-val">${esc(fmtUsd(sessionCost))}</span>`;
       $('body-models').innerHTML = modelUsage
         .map((m) => {
           const pct = Math.min(100, Math.max(0, Number(m.tokenPercent) || 0));
           const subBadge = m.subagentTurns > 0
             ? `<span class="badge">${m.subagentTurns} sub</span>`
             : '';
-          const tip = `${m.label} (${m.id}) · ${m.turns} turns (${m.turnPercent}%) · Uncached in: ${fmtTok(m.inputTokens)}, Cache read: ${fmtTok(m.cachedTokens)}, Out: ${fmtTok(m.outputTokens)}`;
+          const r = m.rates || {};
+          const rateNote = r.input != null
+            ? ` · Rates/1M: $${r.input} in / $${r.cachedInput} cache / $${r.output} out`
+            : '';
+          const tip = `${m.label} (${m.id}) · ${m.turns} turns (${m.turnPercent}%) · Uncached in: ${fmtTok(m.inputTokens)}, Cache read: ${fmtTok(m.cachedTokens)}, Out: ${fmtTok(m.outputTokens)} · Est. API cost: ${fmtUsd(m.costUsd)} (in ${fmtUsd(m.inputCostUsd)}, cache ${fmtUsd(m.cachedCostUsd)}, out ${fmtUsd(m.outputCostUsd)})${rateNote}`;
           return `
             <div class="model-usage-item" title="${esc(tip)}">
               <div class="item-row">
@@ -360,12 +667,20 @@
               </div>
               <div class="model-usage-bar-wrap">
                 <span class="turn-bar-bg"><span class="model-bar-fill" style="width:${pct.toFixed(1)}%"></span></span>
-                <span class="model-usage-sub num">in ${fmtTok(m.inputTokens)} · cache ${fmtTok(m.cachedTokens)} · out ${fmtTok(m.outputTokens)}</span>
+                <div class="model-usage-sub-row">
+                  <span class="model-usage-sub num">in ${fmtTok(m.inputTokens)} · cache ${fmtTok(m.cachedTokens)} · out ${fmtTok(m.outputTokens)}</span>
+                  <span class="item-cost num">${esc(fmtUsd(m.costUsd))}</span>
+                </div>
               </div>
             </div>
           `;
         })
         .join('');
+    }
+
+    // 0a. Total cost (last 30 days + all-time local SQLite history)
+    if (renderTotalCost(snap)) {
+      visibleSections++;
     }
 
     // 0b. Caveman savings
@@ -374,10 +689,13 @@
     $('sec-caveman').classList.toggle('hidden', !showCaveman);
     if (showCaveman) {
       visibleSections++;
+      const usd = computeCavemanUsdSavings(snap);
       const netSign = cm.netSavedTokens >= 0 ? '+' : '-';
       const netAbs = Math.abs(cm.netSavedTokens || 0);
-      $('count-caveman').textContent = cm.active
-        ? `~${fmtTok(cm.grossSavedTokens)} saved`
+      const netUsdSign = usd.netSavedUsd >= 0 ? '+' : '-';
+      const hasRate = usd.outRatePer1M > 0;
+      $('count-caveman').innerHTML = cm.active
+        ? `~${fmtTok(cm.grossSavedTokens)} saved${usd.grossSavedUsd > 0 ? ` · <span class="cost-val">~${esc(fmtUsd(usd.grossSavedUsd))}</span>` : ''}`
         : 'off';
       const netClass = cm.netSavedTokens >= 0 ? 'loaded' : 'warn';
       $('body-caveman').innerHTML = `
@@ -397,20 +715,21 @@
         </div>
         <div class="item-row">
           <div class="item-main"><span class="item-name">Est. output saved (gross)</span></div>
-          <div class="item-right"><span class="item-tok num">~${fmtTok(cm.grossSavedTokens)} (${cm.effectiveReductionPct}%)</span></div>
+          <div class="item-right"><span class="item-tok num">~${fmtTok(cm.grossSavedTokens)} (${cm.effectiveReductionPct}%)${usd.grossSavedUsd > 0 ? ` · <span class="cost-val">~${esc(fmtUsd(usd.grossSavedUsd))}</span>` : ''}</span></div>
         </div>
         <div class="item-row">
           <div class="item-main"><span class="item-name">Caveman overhead (rule + skills)</span></div>
-          <div class="item-right"><span class="item-tok num">${fmtTok(cm.overheadTokens)} (${fmtTok(cm.ruleTokens)} + ${fmtTok(cm.skillsIndexTokens)})</span></div>
+          <div class="item-right"><span class="item-tok num">${fmtTok(cm.overheadTokens)} (${fmtTok(cm.ruleTokens)} + ${fmtTok(cm.skillsIndexTokens)})${hasRate && usd.overheadUsd > 0 ? ` · ${esc(fmtUsd(usd.overheadUsd))}` : ''}</span></div>
         </div>
         <div class="item-row">
           <div class="item-main">
             <span class="item-name">Est. net savings</span>
             <span class="badge ${netClass}">${netSign}${fmtTok(netAbs)}</span>
+            ${hasRate ? `<span class="badge ${usd.netSavedUsd >= 0 ? 'loaded' : 'warn'}">${netUsdSign}${esc(fmtUsd(Math.abs(usd.netSavedUsd)))}</span>` : ''}
           </div>
           <div class="item-right"><span class="item-tok num">vs ${fmtTok(cm.estimatedBaselineTokens)} baseline</span></div>
         </div>
-        <div class="caveman-note">Estimated from prose tokens outside fenced code blocks at mode target rate, minus active rule &amp; skill index overhead.</div>
+        <div class="caveman-note">Estimated from prose tokens outside fenced code blocks at mode target rate${hasRate ? ` ($${usd.outRatePer1M.toFixed(2)}/1M eff. output rate)` : ''}, minus active rule &amp; skill index overhead.</div>
       `;
     }
 
@@ -671,29 +990,11 @@
     $('used-pct').textContent = `${snap.usedPercent}% used`;
     $('used-tok').textContent = fmtTok(snap.usedTokens);
 
-    const cache = snap.cache || {};
-    const cacheMeta = $('cache-meta');
-    if (cache.lastPromptTokens > 0) {
-      const hasSess = typeof cache.sessionCacheHitRatio === 'number' && (snap.plannerTurnCount || 0) > 1;
-      const sessHtml = hasSess
-        ? ` <span class="cache-sub">· ${esc(cache.sessionCacheHitRatio)}% session</span>`
-        : '';
-      $('cache-val').innerHTML = `${esc(cache.cacheHitRatio)}% (${esc(fmtTok(cache.cachedTokens))})${sessHtml}`;
-      if (cacheMeta) {
-        const sessTip = hasSess
-          ? ` · Session total: ${fmtTok(cache.cumulativeCachedTokens || 0)} / ${fmtTok(cache.cumulativeInputTokens || 0)} cached (${cache.sessionCacheHitRatio}%)`
-          : '';
-        cacheMeta.title = `Last turn: ${fmtTok(cache.cachedTokens)} / ${fmtTok(cache.lastPromptTokens)} cached (${cache.cacheHitRatio}%)${sessTip}`;
-      }
-    } else {
-      $('cache-val').textContent = '0%';
-      if (cacheMeta) cacheMeta.title = 'Prompt cache hit ratio on the latest turn';
-    }
-
     const cpCount = snap.compaction?.count || 0;
     const cpSaved = snap.compaction?.totalSavedTokens || 0;
     const cpPill = $('checkpoint-pill');
-    if (cpCount > 0) {
+    const hasCp = cpCount > 0;
+    if (hasCp) {
       cpPill.textContent = `${cpCount} ${cpCount === 1 ? 'compaction' : 'compactions'} · ${fmtTok(cpSaved)} saved`;
       cpPill.classList.remove('hidden');
     } else {
@@ -703,13 +1004,19 @@
 
     const cm = snap.caveman;
     const cmPill = $('caveman-pill');
+    const hasCm = Boolean(cm && (cm.installed || cm.active));
     if (cmPill) {
-      if (cm && (cm.installed || cm.active)) {
+      if (hasCm) {
         cmPill.classList.remove('hidden');
         cmPill.classList.toggle('off', !cm.active);
         if (cm.active) {
-          cmPill.textContent = `Caveman · ~${fmtTok(cm.grossSavedTokens)} saved`;
-          cmPill.title = `Mode: ${cm.mode} (${cm.ratePct}% prose target) · Gross saved: ~${fmtTok(cm.grossSavedTokens)} · Overhead: ${fmtTok(cm.overheadTokens)} · Net: ${cm.netSavedTokens >= 0 ? '+' : '-'}${fmtTok(Math.abs(cm.netSavedTokens))}`;
+          const usd = computeCavemanUsdSavings(snap);
+          const usdTag = usd.grossSavedUsd > 0 ? ` (~${fmtUsd(usd.grossSavedUsd)})` : '';
+          const usdTip = usd.outRatePer1M > 0
+            ? ` · Est. USD saved: ~${fmtUsd(usd.grossSavedUsd)} (net ${usd.netSavedUsd >= 0 ? '+' : '-'}${fmtUsd(Math.abs(usd.netSavedUsd))})`
+            : '';
+          cmPill.textContent = `Caveman · ~${fmtTok(cm.grossSavedTokens)} saved${usdTag}`;
+          cmPill.title = `Mode: ${cm.mode} (${cm.ratePct}% prose target) · Gross saved: ~${fmtTok(cm.grossSavedTokens)} · Overhead: ${fmtTok(cm.overheadTokens)} · Net: ${cm.netSavedTokens >= 0 ? '+' : '-'}${fmtTok(Math.abs(cm.netSavedTokens))}${usdTip}`;
         } else {
           cmPill.textContent = 'Caveman · off';
           cmPill.title = `Caveman installed (mode: off) · Skill index overhead: ${fmtTok(cm.overheadTokens)}`;
@@ -718,6 +1025,11 @@
         cmPill.textContent = '';
         cmPill.classList.add('hidden');
       }
+    }
+
+    const metaStrip = $('meta-strip');
+    if (metaStrip) {
+      metaStrip.classList.toggle('hidden', !hasCp && !hasCm);
     }
 
     $('limit-tok').textContent = fmtLimit(snap.contextLimit);
@@ -731,15 +1043,35 @@
     }
 
     renderVisuals(snap);
+    renderTopEfficiency(snap);
     renderCategoryRows(snap);
     renderDetails(snap);
   }
 
   // ---------- Polling ----------
   async function poll(force = false) {
-    const conv = window.sidecar?.conversationId || state.fallbackConvId || '';
+    const isHosted = window.parent !== window;
+    const conv = (
+      window.sidecar?.conversationId ||
+      new URLSearchParams(location.search).get('conversationId') ||
+      ''
+    ).trim();
+
+    if (conv !== state.lastConvId) {
+      state.lastConvId = conv;
+      state.etag = '';
+      state.expandedInline.clear();
+    }
+
+    if (isHosted && !conv) {
+      state.etag = '';
+      render({ conversationId: null, found: false });
+      return;
+    }
+
     const qs = new URLSearchParams();
     if (conv) qs.set('conversationId', conv);
+    if (isHosted) qs.set('hosted', '1');
     if (state.workspaces.length) qs.set('workspaces', state.workspaces.join('|'));
     if (!force && state.etag) qs.set('etag', state.etag);
 
@@ -801,6 +1133,15 @@
     if (convBtn) {
       e.stopPropagation();
       openConversation(convBtn.dataset.openConv);
+      return;
+    }
+    const costBtn = e.target.closest('[data-cost-range]');
+    if (costBtn) {
+      state.costRange = costBtn.dataset.costRange === 'all' ? 'all' : '30d';
+      try {
+        localStorage.setItem('context_panel_cost_range', state.costRange);
+      } catch {}
+      if (state.snap) renderTotalCost(state.snap);
       return;
     }
     const row = e.target.closest('.cat-row.clickable, [data-target]');
