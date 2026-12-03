@@ -1,0 +1,8 @@
+AGY Context Plugin (v1.3.0) - Kurulum
+
+1. Gereksinim: Node.js kurulu olmalidir (node -v).
+2. Bu ZIP icindeki context klasorunu su dizine cikarin:
+   - Windows: %USERPROFILE%\.gemini\config\plugins\context
+   - macOS / Linux: ~/.gemini/config/plugins/context
+3. Antigravity yi yeniden baslatin.
+4. Sohbette /context yazarak paneli acin.
