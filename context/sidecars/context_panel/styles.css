@@ -365,6 +365,66 @@ button { cursor: pointer; }
   flex-shrink: 0;
 }
 
+.toolbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.log-quota-btn {
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--cx-border);
+  background: var(--cx-fill);
+  color: var(--cx-fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.log-quota-btn:hover {
+  color: var(--cx-fg);
+}
+.quota-log-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--cx-fill);
+  border: 1px solid var(--cx-border);
+  font-size: 11px;
+  color: var(--cx-fg-muted);
+}
+.quota-log-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.quota-log-field input {
+  width: 44px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--cx-border);
+  background: var(--cx-surface);
+  color: var(--cx-fg);
+  font: inherit;
+  font-size: 11px;
+}
+.quota-log-save {
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--cx-primary);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+}
+.quota-log-status {
+  font-size: 10.5px;
+  color: #10b981;
+}
+
 /* Segmented Bar */
 .bar-track {
   display: flex;
