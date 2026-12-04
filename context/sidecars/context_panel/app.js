@@ -230,14 +230,32 @@
     return state.guidanceHistory;
   }
 
-  function fmtQuota(usd, { period = false } = {}) {
-    const pct = usdToQuotaPct(usd);
-    if (pct <= 0) return '0%';
-    if (period && pct >= 200) return `${(pct / 100).toFixed(1)}× ${getActivePlan().windowLabel}`;
-    if (pct < 0.01) return '<0.01%';
-    if (pct < 1) return `${pct.toFixed(2)}%`;
-    if (pct < 10) return `${pct.toFixed(1)}%`;
-    return `${Math.round(pct)}%`;
+  function fmtQuota(usd) {
+    const plan = getActivePlan();
+    const val = Math.max(0, Number(usd) || 0);
+    if (val <= 0) return '0%';
+
+    const b5h = plan.windowLabel === '5h' ? plan.windowBudgetUsd : null;
+    const bW = plan.weeklyBudgetUsd;
+    const bM = bW * (30 / 7);
+    const bY = bW * 52;
+    const base = b5h || bW;
+
+    if (val < base) {
+      const pct = (val / base) * 100;
+      if (pct < 0.01) return '<0.01%';
+      if (pct < 1) return `${pct.toFixed(2)}%`;
+      if (pct < 10) return `${pct.toFixed(1)}%`;
+      return `${Math.round(pct)}%`;
+    }
+
+    const fmtMult = (ratio, unit) =>
+      ratio >= 10 ? `x${Math.round(ratio)} ${unit}` : `x${Number(ratio.toFixed(1))} ${unit}`;
+
+    if (val >= bY) return fmtMult(val / bY, 'y');
+    if (val >= bM) return fmtMult(val / bM, 'm');
+    if (val >= bW) return fmtMult(val / bW, 'w');
+    return fmtMult(val / (b5h || bW), b5h ? '5h' : 'w');
   }
 
   function fmtMetric(usd, opts = {}) {
@@ -1390,6 +1408,7 @@
 
     const qs = new URLSearchParams();
     if (conv) qs.set('conversationId', conv);
+    if (state.planId !== 'custom') qs.set('plan', state.planId);
     if (isHosted) qs.set('hosted', '1');
     if (state.workspaces.length) qs.set('workspaces', state.workspaces.join('|'));
     if (!force && state.etag) qs.set('etag', state.etag);
@@ -1482,6 +1501,46 @@
       state.guidanceHistoryOpen = e.target.open;
     }
   }, true);
+
+  $('log-quota-btn')?.addEventListener('click', () => {
+    const bar = $('quota-log-bar');
+    if (bar) bar.classList.toggle('hidden');
+  });
+
+  $('log-quota-save')?.addEventListener('click', async () => {
+    const inp5h = $('log-5h-input');
+    const inpW = $('log-w-input');
+    const statusEl = $('quota-log-status');
+    const v5h = inp5h?.value?.trim();
+    const vW = inpW?.value?.trim();
+    if (!v5h && !vW) return;
+
+    const payload = {
+      conversationId: state.snap?.conversationId || null,
+      planId: state.planId,
+      real5hRemainingPct: v5h ? Number(v5h) : null,
+      realWRemainingPct: vW ? Number(vW) : null,
+      convUsd: Number(state.snap?.cost?.totalUsd) || 0,
+      convTokens: Number(state.snap?.usedTokens) || 0,
+    };
+
+    try {
+      const f = window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch;
+      const res = await f('/api/quota-checkpoint', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (statusEl) statusEl.textContent = 'Saved';
+      setTimeout(() => {
+        if (statusEl) statusEl.textContent = '';
+        $('quota-log-bar')?.classList.add('hidden');
+      }, 900);
+    } catch {
+      if (statusEl) statusEl.textContent = 'Error';
+    }
+  });
 
   document.addEventListener('click', (e) => {
     const fileBtn = e.target.closest('[data-open-file]');

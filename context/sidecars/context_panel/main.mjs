@@ -119,8 +119,15 @@ app.api(
       return { conversationId: conv, found: false };
     }
 
+    const pricingCfg = loadPricingConfig();
+    const planId = typeof data.plan === 'string' && pricingCfg.plans?.[data.plan] ? data.plan : 'pro';
+    const activePlan = pricingCfg.plans?.[planId] || { windowBudgetUsd: 55, weeklyBudgetUsd: 275 };
+
     if (snap.transcriptStats?.activeSize >= 0) {
       try {
+        const win = costStore.getWindowUsageUsd();
+        const end5hPct = Number(((win.usd5h / Math.max(0.1, activePlan.windowBudgetUsd || 55)) * 100).toFixed(2));
+        const endWPct = Number(((win.usd7d / Math.max(0.1, activePlan.weeklyBudgetUsd || 275)) * 100).toFixed(2));
         costStore.upsertSessionUsage({
           conversationId: conv,
           transcriptMtime: snap.transcriptStats.activeMtime,
@@ -130,6 +137,12 @@ app.api(
           cavemanSavedTokens: snap.caveman?.grossSavedTokens || 0,
           cavemanSavedUsd: snap.caveman?.savedUsd || 0,
           lastStepAt: snap.lastStepAt,
+          quotaSnapshot: {
+            planId,
+            end5hPct,
+            endWPct,
+            at: snap.lastStepAt || new Date().toISOString(),
+          },
         });
       } catch {}
     }
@@ -176,9 +189,32 @@ app.api(
       return { conversationId: conv, found: true, unchanged: true, etag };
     }
 
-    return { ...snap, totalCost, plans: loadPricingConfig().plans, etag };
+    return { ...snap, totalCost, plans: pricingCfg.plans, etag };
   },
   'GET'
+);
+
+app.api(
+  '/api/quota-checkpoint',
+  async (data) => {
+    const parsePct = (v) => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < 0 || n > 100) return null;
+      return Number(n.toFixed(2));
+    };
+    const saved = costStore.recordQuotaCheckpoint({
+      conversationId: typeof data.conversationId === 'string' ? data.conversationId.trim() : null,
+      planId: typeof data.planId === 'string' && data.planId.trim() ? data.planId.trim() : 'pro',
+      real5hRemainingPct: parsePct(data.real5hRemainingPct),
+      realWRemainingPct: parsePct(data.realWRemainingPct),
+      convUsd: Number(data.convUsd) || 0,
+      convTokens: Number(data.convTokens) || 0,
+      note: typeof data.note === 'string' ? data.note.slice(0, 200) : '',
+    });
+    return { ok: true, ...saved };
+  },
+  'POST'
 );
 
 app.run();
