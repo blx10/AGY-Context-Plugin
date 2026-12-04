@@ -597,12 +597,20 @@
     `;
 
     const history = recordGuidanceHistory(snap, eff.tips);
+    const primaryTone = eff.tips[0]?.tone || 'good';
+    const histToggleBtn = history.length > 0
+      ? `<button type="button" class="guidance-hist-toggle${state.guidanceHistoryOpen ? ' open' : ''}" data-toggle-guidance-history aria-expanded="${state.guidanceHistoryOpen}">History · ${history.length}<svg class="hist-chev" width="9" height="9" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.25 6 7.75l3.5-3.5"/></svg></button>`
+      : '';
+
     const tipsHtml = eff.tips
-      .map((tip) => {
+      .map((tip, idx) => {
         const clickable = Boolean(tip.targetSec);
         return `
-          <div class="guidance-item tone-${tip.tone}${clickable ? ' clickable' : ''}"${clickable ? ` data-target="${esc(tip.targetSec)}" role="button" tabindex="0"` : ''}>
-            <span class="guidance-title">${esc(tip.title)}</span>
+          <div class="guidance-row${clickable ? ' clickable' : ''}"${clickable ? ` data-target="${esc(tip.targetSec)}" role="button" tabindex="0"` : ''}>
+            <div class="guidance-row-head">
+              <span class="guidance-title">${esc(tip.title)}</span>
+              ${idx === 0 ? histToggleBtn : ''}
+            </div>
             <span class="guidance-detail">${esc(tip.detail)}</span>
           </div>
         `;
@@ -611,31 +619,27 @@
 
     const historyHtml = history.length > 0
       ? `
-        <details class="guidance-history"${state.guidanceHistoryOpen ? ' open' : ''}>
-          <summary>
-            <span>Guidance history (${history.length})</span>
-            <span>${state.guidanceHistoryOpen ? 'Hide' : 'Show'}</span>
-          </summary>
-          <div class="guidance-history-list">
-            ${[...history].reverse().slice(0, 12).map((h) => {
-              const t = h.at ? new Date(h.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-              return `
-                <div class="guidance-hist-row" title="${esc(h.detail || h.title)}">
-                  <span class="guidance-hist-main">
-                    <span class="guidance-hist-dot tone-${esc(h.tone || 'good')}"></span>
-                    <span class="guidance-hist-title">${esc(h.title)}</span>
-                  </span>
-                  <span class="guidance-hist-time num">${h.step ? `s${h.step}` : ''}${h.step && t ? ' · ' : ''}${esc(t)}</span>
-                </div>
-              `;
-            }).join('')}
-          </div>
-        </details>
+        <div class="guidance-hist-panel${state.guidanceHistoryOpen ? '' : ' hidden'}">
+          ${[...history].reverse().slice(0, 12).map((h) => {
+            const t = h.at ? new Date(h.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+            return `
+              <div class="guidance-hist-row" title="${esc(h.detail || h.title)}">
+                <span class="guidance-hist-main">
+                  <span class="guidance-hist-dot tone-${esc(h.tone || 'good')}"></span>
+                  <span class="guidance-hist-title">${esc(h.title)}</span>
+                </span>
+                <span class="guidance-hist-time num">${h.step ? `s${h.step}` : ''}${h.step && t ? ' · ' : ''}${esc(t)}</span>
+              </div>
+            `;
+          }).join('')}
+        </div>
       `
       : '';
 
     guidanceBox.classList.toggle('hidden', eff.tips.length === 0 && history.length === 0);
-    guidanceBox.innerHTML = `${tipsHtml}${historyHtml}`;
+    guidanceBox.innerHTML = (eff.tips.length > 0 || history.length > 0)
+      ? `<div class="guidance-card tone-${primaryTone}"><div class="guidance-active">${tipsHtml}</div>${historyHtml}</div>`
+      : '';
   }
 
   function renderCategoryRows(snap) {
@@ -1339,34 +1343,9 @@
       cpPill.classList.add('hidden');
     }
 
-    const cm = snap.caveman;
-    const cmPill = $('caveman-pill');
-    const hasCm = Boolean(cm && (cm.installed || cm.active));
-    if (cmPill) {
-      if (hasCm) {
-        cmPill.classList.remove('hidden');
-        cmPill.classList.toggle('off', !cm.active);
-        if (cm.active) {
-          const usd = computeCavemanUsdSavings(snap);
-          const metricTag = usd.grossSavedUsd > 0 ? ` (~${fmtMetric(usd.grossSavedUsd)})` : '';
-          const metricTip = usd.outRatePer1M > 0
-            ? ` · Est. saved: ~${fmtMetric(usd.grossSavedUsd)} (net ${fmtMetricSigned(usd.netSavedUsd)}) [${fmtUsd(usd.grossSavedUsd)} / ${fmtQuota(usd.grossSavedUsd)} ${plan.label}]`
-            : '';
-          cmPill.textContent = `Caveman · ~${fmtTok(cm.grossSavedTokens)} saved${metricTag}`;
-          cmPill.title = `Mode: ${cm.mode} (${cm.ratePct}% prose target) · Gross saved: ~${fmtTok(cm.grossSavedTokens)} · Overhead: ${fmtTok(cm.overheadTokens)} · Net: ${cm.netSavedTokens >= 0 ? '+' : '-'}${fmtTok(Math.abs(cm.netSavedTokens))}${metricTip}`;
-        } else {
-          cmPill.textContent = 'Caveman · off';
-          cmPill.title = `Caveman installed (mode: off) · Skill index overhead: ${fmtTok(cm.overheadTokens)}`;
-        }
-      } else {
-        cmPill.textContent = '';
-        cmPill.classList.add('hidden');
-      }
-    }
-
     const metaStrip = $('meta-strip');
     if (metaStrip) {
-      metaStrip.classList.toggle('hidden', !hasCp && !hasCm && !hasUsage);
+      metaStrip.classList.toggle('hidden', !hasCp && !hasUsage);
     }
 
     $('limit-tok').textContent = fmtLimit(snap.contextLimit);
@@ -1496,12 +1475,6 @@
     syncMetricControls();
   });
 
-  $('guidance-box')?.addEventListener('toggle', (e) => {
-    if (e.target.classList?.contains('guidance-history')) {
-      state.guidanceHistoryOpen = e.target.open;
-    }
-  }, true);
-
   $('log-quota-btn')?.addEventListener('click', () => {
     const bar = $('quota-log-bar');
     if (bar) bar.classList.toggle('hidden');
@@ -1543,6 +1516,13 @@
   });
 
   document.addEventListener('click', (e) => {
+    const histToggle = e.target.closest('[data-toggle-guidance-history]');
+    if (histToggle) {
+      e.stopPropagation();
+      state.guidanceHistoryOpen = !state.guidanceHistoryOpen;
+      if (state.snap) renderTopEfficiency(state.snap);
+      return;
+    }
     const fileBtn = e.target.closest('[data-open-file]');
     if (fileBtn) {
       e.stopPropagation();
