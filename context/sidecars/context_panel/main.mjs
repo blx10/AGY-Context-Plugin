@@ -176,7 +176,7 @@ app.api(
       return { conversationId: conv, found: true, unchanged: true, etag };
     }
 
-    return { ...snap, totalCost, etag };
+    return { ...snap, totalCost, plans: loadPricingConfig().plans, etag };
   },
   'GET'
 );

@@ -26,13 +26,29 @@
     localStorage.removeItem('context_panel_limit');
   } catch {}
 
+  const DEFAULT_PLANS = {
+    free: { label: 'Free', windowLabel: 'weekly', windowBudgetUsd: 35, weeklyBudgetUsd: 35 },
+    pro: { label: 'AI Pro', windowLabel: '5h', windowBudgetUsd: 55, weeklyBudgetUsd: 275 },
+    ultra: { label: 'AI Ultra 5x', windowLabel: '5h', windowBudgetUsd: 275, weeklyBudgetUsd: 1375 },
+    ultra20: { label: 'AI Ultra 20x', windowLabel: '5h', windowBudgetUsd: 1100, weeklyBudgetUsd: 5500 },
+  };
+
+  const savedPlan = localStorage.getItem('context_panel_plan');
+  const savedCostRange = localStorage.getItem('context_panel_cost_range');
+  const savedCustomBudget = Number(localStorage.getItem('context_panel_custom_budget'));
   const state = {
     etag: '',
     snap: null,
     workspaces: [],
     viewMode: localStorage.getItem('context_panel_view') === 'grid' ? 'grid' : 'bar',
-    costRange: localStorage.getItem('context_panel_cost_range') === 'all' ? 'all' : '30d',
+    costRange: ['session', '30d', 'all'].includes(savedCostRange) ? savedCostRange : 'session',
+    metricMode: localStorage.getItem('context_panel_metric_mode') === 'quota' ? 'quota' : 'usd',
+    planId: ['free', 'pro', 'ultra', 'ultra20', 'custom'].includes(savedPlan) ? savedPlan : 'pro',
+    customBudgetUsd: Number.isFinite(savedCustomBudget) && savedCustomBudget > 0 ? Math.max(0.1, savedCustomBudget) : 55,
     lastConvId: '',
+    guidanceHistory: [],
+    guidanceHistoryConvId: '',
+    guidanceHistoryOpen: false,
     expandedInline: new Set(), // 'agent' | 'tools'
     hoverKey: null,
     timer: null,
@@ -108,6 +124,155 @@
     if (v < 0.01) return `$${v.toFixed(4)}`;
     if (v < 1) return `$${v.toFixed(3)}`;
     return `$${v.toFixed(2)}`;
+  }
+
+  function isQuotaMode() {
+    return state.metricMode === 'quota';
+  }
+
+  function getActivePlan() {
+    const plans = state.snap?.plans || DEFAULT_PLANS;
+    if (state.planId === 'custom') {
+      const winUsd = Math.max(0.1, Number(state.customBudgetUsd) || 55);
+      return {
+        id: 'custom',
+        label: 'Custom',
+        windowLabel: '5h',
+        windowBudgetUsd: winUsd,
+        weeklyBudgetUsd: winUsd * 5,
+      };
+    }
+    const p = plans[state.planId] || DEFAULT_PLANS[state.planId] || DEFAULT_PLANS.pro;
+    const winUsd = Math.max(0.1, Number(p.windowBudgetUsd) || 55);
+    const weeklyUsd = Math.max(0.1, Number(p.weeklyBudgetUsd) || (p.windowLabel === 'weekly' ? winUsd : winUsd * 5));
+    return {
+      id: state.planId,
+      label: p.label,
+      windowLabel: p.windowLabel || '5h',
+      windowBudgetUsd: winUsd,
+      weeklyBudgetUsd: weeklyUsd,
+    };
+  }
+
+  function usdToQuotaPct(usd, budget = getActivePlan().windowBudgetUsd) {
+    return (Math.max(0, Number(usd) || 0) / Math.max(0.1, budget)) * 100;
+  }
+
+  function fmtPctNum(pct) {
+    if (pct <= 0) return '0';
+    if (pct < 0.1) return '<0.1';
+    if (pct < 10) return pct.toFixed(1);
+    return String(Math.round(pct));
+  }
+
+  function recordGuidanceHistory(snap, tips) {
+    const convId = snap?.conversationId || '';
+    if (!convId) return [];
+    const storageKey = `context_panel_guidance_history:${convId}`;
+
+    if (state.guidanceHistoryConvId !== convId) {
+      state.guidanceHistoryConvId = convId;
+      let loaded = [];
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) loaded = parsed;
+        }
+      } catch {}
+      if (loaded.length === 0) {
+        const turns = snap.details?.turnsHistory || [];
+        for (const t of turns) {
+          if (t.compacted) {
+            loaded.push({
+              kind: 'compaction',
+              tone: 'good',
+              title: `Compacted at step ${t.stepIndex}`,
+              detail: `${fmtTok(t.promptTokens)} prompt after compaction`,
+              step: t.stepIndex || 0,
+              at: Date.now(),
+            });
+          }
+        }
+      }
+      state.guidanceHistory = loaded.slice(-25);
+    }
+
+    let changed = false;
+    const step = Number(snap.stepCount) || 0;
+    for (const tip of tips || []) {
+      const kind = tip.kind || tip.title;
+      const prevSame = [...state.guidanceHistory].reverse().find((h) => h.kind === kind);
+      if (!prevSame || prevSame.title !== tip.title) {
+        state.guidanceHistory.push({
+          kind,
+          tone: tip.tone || 'good',
+          title: tip.title,
+          detail: tip.detail || '',
+          step,
+          at: Date.now(),
+        });
+        changed = true;
+      }
+    }
+
+    if (state.guidanceHistory.length > 25) {
+      state.guidanceHistory = state.guidanceHistory.slice(-25);
+      changed = true;
+    }
+
+    if (changed) {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(state.guidanceHistory));
+      } catch {}
+    }
+
+    return state.guidanceHistory;
+  }
+
+  function fmtQuota(usd, { period = false } = {}) {
+    const pct = usdToQuotaPct(usd);
+    if (pct <= 0) return '0%';
+    if (period && pct >= 200) return `${(pct / 100).toFixed(1)}× ${getActivePlan().windowLabel}`;
+    if (pct < 0.01) return '<0.01%';
+    if (pct < 1) return `${pct.toFixed(2)}%`;
+    if (pct < 10) return `${pct.toFixed(1)}%`;
+    return `${Math.round(pct)}%`;
+  }
+
+  function fmtMetric(usd, opts = {}) {
+    return isQuotaMode() ? fmtQuota(usd, opts) : fmtUsd(usd);
+  }
+
+  function fmtMetricSigned(usd, opts = {}) {
+    const val = Number(usd) || 0;
+    return `${val >= 0 ? '+' : '-'}${fmtMetric(Math.abs(val), opts)}`;
+  }
+
+  function syncMetricControls() {
+    const quota = isQuotaMode();
+    const usdBtn = $('metric-usd-btn');
+    const quotaBtn = $('metric-quota-btn');
+    if (usdBtn) {
+      usdBtn.classList.toggle('on', !quota);
+      usdBtn.setAttribute('aria-pressed', String(!quota));
+    }
+    if (quotaBtn) {
+      quotaBtn.classList.toggle('on', quota);
+      quotaBtn.setAttribute('aria-pressed', String(quota));
+    }
+    const sel = $('plan-select');
+    if (sel && sel.value !== state.planId) {
+      sel.value = state.planId;
+    }
+    const customWrap = $('custom-budget-wrap');
+    if (customWrap) {
+      customWrap.classList.toggle('hidden', state.planId !== 'custom');
+    }
+    const customInput = $('custom-budget-input');
+    if (customInput && document.activeElement !== customInput) {
+      customInput.value = String(state.customBudgetUsd);
+    }
   }
 
   const OPEN_ICON =
@@ -270,12 +435,14 @@
 
     if (usedPct >= 85) {
       tips.push({
+        kind: 'context-bad',
         tone: 'bad',
         title: `Context at ${usedPct}% (${fmtTok(snap.freeTokens)} left)`,
         detail: 'Run /compact or start a new session soon to avoid heavy truncation and cache misses.',
       });
     } else if (usedPct >= 70) {
       tips.push({
+        kind: 'context-warn',
         tone: 'warn',
         title: `Context at ${usedPct}% (${fmtTok(snap.freeTokens)} left)`,
         detail: 'Good checkpoint to /compact before starting a large new subtask.',
@@ -284,6 +451,7 @@
 
     if (turns >= 3 && effHit < 60) {
       tips.push({
+        kind: 'low-cache',
         tone: 'warn',
         title: `Low session cache hit (${effHit}%)`,
         detail: 'Avoid switching models or editing always-on rules/MCP servers mid-thread so prefixes stay cached.',
@@ -292,6 +460,7 @@
 
     if (sinceLastCache >= 15000) {
       tips.push({
+        kind: 'uncached-spike',
         tone: 'warn',
         title: `Heavy uncached spike (+${fmtTok(sinceLastCache)} last turn)`,
         detail: 'Keep file reads and command outputs targeted to preserve prompt cache reuse.',
@@ -301,6 +470,7 @@
 
     if (toolShare >= 0.45 && used >= 30000) {
       tips.push({
+        kind: 'tool-heavy',
         tone: 'warn',
         title: `Tool outputs use ${Math.round(toolShare * 100)}% of context`,
         detail: 'Large command logs or full-file reads dominate history; inspect heaviest calls below.',
@@ -314,6 +484,7 @@
         ? (hasSectionItems('sec-rules', details) ? 'sec-rules' : '')
         : (hasSectionItems('sec-mcp', details) ? 'sec-mcp' : '');
       tips.push({
+        kind: 'static-overhead',
         tone: 'warn',
         title: `Always-on overhead: ${fmtTok(staticOverhead)} (${fmtPct(staticOverhead, limit)})`,
         detail: 'Disable unused MCP servers or move rare rules to on-demand triggers to reclaim quota.',
@@ -323,12 +494,13 @@
 
     if (tips.length === 0) {
       tips.push({
+        kind: 'healthy',
         tone: 'good',
         title: turns <= 1
           ? `Fresh session · ${fmtTok(snap.freeTokens)} headroom`
           : `Efficient quota usage · ${effHit}% cache hit`,
         detail: cacheSavedUsd > 0.001
-          ? `Caching saved ~${fmtUsd(cacheSavedUsd)} this session; keep working in this thread until ~70% full.`
+          ? `Caching saved ~${fmtMetric(cacheSavedUsd)} this session; keep working in this thread until ~70% full.`
           : 'Prefix cache is warm and context pressure is low; safe to continue in this thread.',
       });
     }
@@ -371,9 +543,17 @@
       ? `of ${limitLabel} · ~${estTurnsLeft}t`
       : `of ${limitLabel} limit`;
 
+    const plan = getActivePlan();
+    const quotaMode = isQuotaMode();
     const savedSub = snap.cost?.totalUsd > 0
-      ? `vs ${fmtUsd(snap.cost.totalUsd)} spent`
+      ? quotaMode
+        ? `vs ${fmtQuota(snap.cost.totalUsd)} used`
+        : `vs ${fmtUsd(snap.cost.totalUsd)} spent`
       : 'prompt cache';
+    const savedCardLabel = quotaMode ? 'Quota saved' : 'Cache saved';
+    const savedCardTitle = quotaMode
+      ? `Estimated ${plan.label} (${plan.windowLabel}) quota avoided in this session via prompt caching (${fmtUsd(eff.cacheSavedUsd)} API-eq.)`
+      : `Estimated API cost avoided in this session via prompt caching (${fmtQuota(eff.cacheSavedUsd)} of ${plan.label} ${plan.windowLabel})`;
 
     kpiGrid.innerHTML = `
       <div class="kpi-card" title="Last turn: ${eff.lastHit}% (${fmtTok(cache.cachedTokens || 0)} / ${fmtTok(cache.lastPromptTokens || 0)})${eff.hasSessionCache ? ` · Session: ${eff.effHit}%` : ''}">
@@ -382,7 +562,7 @@
         <span class="kpi-sub num">${esc(cacheSub)}</span>
       </div>
       <div class="kpi-card" title="Remaining context budget before hitting ${limitLabel}">
-        <span class="kpi-label">Quota left</span>
+        <span class="kpi-label">Context left</span>
         <span class="kpi-val num tone-${headroomTone}">${fmtTok(snap.freeTokens)}</span>
         <span class="kpi-sub num">${esc(headroomSub)}</span>
       </div>
@@ -391,15 +571,15 @@
         <span class="kpi-val num tone-${eff.scoreTone}">${eff.score}/100</span>
         <span class="kpi-sub">${esc(eff.scoreLabel)}</span>
       </div>
-      <div class="kpi-card" title="Estimated API cost avoided in this session via prompt caching">
-        <span class="kpi-label">Cache saved</span>
-        <span class="kpi-val num tone-good">${esc(fmtUsd(eff.cacheSavedUsd))}</span>
+      <div class="kpi-card" title="${esc(savedCardTitle)}">
+        <span class="kpi-label">${savedCardLabel}</span>
+        <span class="kpi-val num tone-good">${esc(fmtMetric(eff.cacheSavedUsd))}</span>
         <span class="kpi-sub num">${esc(savedSub)}</span>
       </div>
     `;
 
-    guidanceBox.classList.toggle('hidden', eff.tips.length === 0);
-    guidanceBox.innerHTML = eff.tips
+    const history = recordGuidanceHistory(snap, eff.tips);
+    const tipsHtml = eff.tips
       .map((tip) => {
         const clickable = Boolean(tip.targetSec);
         return `
@@ -410,6 +590,34 @@
         `;
       })
       .join('');
+
+    const historyHtml = history.length > 0
+      ? `
+        <details class="guidance-history"${state.guidanceHistoryOpen ? ' open' : ''}>
+          <summary>
+            <span>Guidance history (${history.length})</span>
+            <span>${state.guidanceHistoryOpen ? 'Hide' : 'Show'}</span>
+          </summary>
+          <div class="guidance-history-list">
+            ${[...history].reverse().slice(0, 12).map((h) => {
+              const t = h.at ? new Date(h.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+              return `
+                <div class="guidance-hist-row" title="${esc(h.detail || h.title)}">
+                  <span class="guidance-hist-main">
+                    <span class="guidance-hist-dot tone-${esc(h.tone || 'good')}"></span>
+                    <span class="guidance-hist-title">${esc(h.title)}</span>
+                  </span>
+                  <span class="guidance-hist-time num">${h.step ? `s${h.step}` : ''}${h.step && t ? ' · ' : ''}${esc(t)}</span>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </details>
+      `
+      : '';
+
+    guidanceBox.classList.toggle('hidden', eff.tips.length === 0 && history.length === 0);
+    guidanceBox.innerHTML = `${tipsHtml}${historyHtml}`;
   }
 
   function renderCategoryRows(snap) {
@@ -507,20 +715,90 @@
     $('rows-footer').innerHTML = chips.join('');
   }
 
+  function buildSessionCostSummary(snap) {
+    const models = snap?.details?.modelUsage || [];
+    let turns = 0;
+    let inputTokens = 0;
+    let cachedTokens = 0;
+    let outputTokens = 0;
+    let totalTokens = 0;
+    let totalCostUsd = 0;
+    let inputCostUsd = 0;
+    let cachedCostUsd = 0;
+    let outputCostUsd = 0;
+    for (const m of models) {
+      turns += Number(m.turns) || 0;
+      inputTokens += Number(m.inputTokens) || 0;
+      cachedTokens += Number(m.cachedTokens) || 0;
+      outputTokens += Number(m.outputTokens) || 0;
+      totalTokens += Number(m.totalTokens) || 0;
+      totalCostUsd += Number(m.costUsd) || 0;
+      inputCostUsd += Number(m.inputCostUsd) || 0;
+      cachedCostUsd += Number(m.cachedCostUsd) || 0;
+      outputCostUsd += Number(m.outputCostUsd) || 0;
+    }
+    if (snap?.cost?.totalUsd > 0) totalCostUsd = snap.cost.totalUsd;
+    const cm = snap?.caveman;
+    const cmUsd = computeCavemanUsdSavings(snap);
+    return {
+      sessionCount: 1,
+      totalTurns: turns || Number(snap?.plannerTurnCount) || 0,
+      inputTokens,
+      cachedTokens,
+      outputTokens,
+      totalTokens,
+      totalCostUsd,
+      inputCostUsd,
+      cachedCostUsd,
+      outputCostUsd,
+      cavemanSavedTokens: cm?.active ? (cm.grossSavedTokens || 0) : 0,
+      cavemanSavedUsd: cm?.active ? (cmUsd.grossSavedUsd || 0) : 0,
+      byModel: models.map((m) => ({ ...m, sessions: 1 })),
+    };
+  }
+
   function renderTotalCost(snap) {
     const tc = snap?.totalCost;
-    const showTotalCost = Boolean(tc && (tc.sessionCount > 0 || tc.totalTokens > 0));
+    const sessionSum = buildSessionCostSummary(snap);
+    const hasSession = sessionSum.totalTokens > 0 || sessionSum.totalTurns > 0;
+    const showTotalCost = Boolean(hasSession || (tc && (tc.sessionCount > 0 || tc.totalTokens > 0)));
     $('sec-total-cost').classList.toggle('hidden', !showTotalCost);
     if (!showTotalCost) return false;
 
-    const allTime = tc.allTime || tc;
-    const last30 = tc.last30Days || null;
-    const activeRange = last30 && state.costRange === '30d' ? '30d' : 'all';
-    const active = activeRange === '30d' && last30 ? last30 : allTime;
+    const quotaMode = isQuotaMode();
+    const plan = getActivePlan();
+    const titleEl = $('title-total-cost');
+    if (titleEl) {
+      titleEl.textContent = quotaMode ? 'Total quota' : 'Total cost';
+    }
+
+    const allTime = tc?.allTime || tc || sessionSum;
+    const last30 = tc?.last30Days || null;
+    const activeRange =
+      state.costRange === 'all' ? 'all' : state.costRange === '30d' && last30 ? '30d' : 'session';
+    const active = activeRange === 'all' ? allTime : activeRange === '30d' ? last30 : sessionSum;
+    const isPeriod = activeRange !== 'session';
+
+    const fmtSummaryVal = (usd) => {
+      if (!quotaMode) return fmtUsd(usd);
+      if (activeRange === 'session') {
+        return `%${fmtPctNum(usdToQuotaPct(usd, plan.windowBudgetUsd))}`;
+      }
+      return fmtQuota(usd, { period: true });
+    };
+
+    const convBadge = quotaMode
+      ? `%${fmtPctNum(usdToQuotaPct(sessionSum.totalCostUsd, plan.windowBudgetUsd))}`
+      : fmtUsd(sessionSum.totalCostUsd);
+    const d30Badge = last30
+      ? quotaMode
+        ? `%${fmtPctNum(usdToQuotaPct(last30.totalCostUsd, plan.weeklyBudgetUsd))} (W)`
+        : fmtUsd(last30.totalCostUsd)
+      : fmtSummaryVal(allTime.totalCostUsd);
 
     $('count-total-cost').innerHTML = last30
-      ? `30d <span class="cost-val">${esc(fmtUsd(last30.totalCostUsd))}</span> · All <span class="cost-val">${esc(fmtUsd(allTime.totalCostUsd))}</span>`
-      : `${allTime.sessionCount} ${allTime.sessionCount === 1 ? 'session' : 'sessions'} · ${fmtTok(allTime.totalTokens)} · <span class="cost-val">${esc(fmtUsd(allTime.totalCostUsd))}</span>`;
+      ? `Conv <span class="cost-val">${esc(convBadge)}</span> · 30d <span class="cost-val">${esc(d30Badge)}</span>`
+      : `Conv <span class="cost-val">${esc(convBadge)}</span> · All <span class="cost-val">${esc(fmtSummaryVal(allTime.totalCostUsd))}</span>`;
 
     const periodPrompt = (p) => (p.inputTokens || 0) + (p.cachedTokens || 0);
     const periodCachePct = (p) => {
@@ -529,71 +807,86 @@
       return tot > 0 ? Number(((p.cachedTokens / tot) * 100).toFixed(1)) : 0;
     };
 
-    const compareCards = last30
-      ? `
-        <div class="cost-compare" role="group" aria-label="Cost period selection">
-          <button type="button" class="cost-card${activeRange === '30d' ? ' active' : ''}" data-cost-range="30d" aria-pressed="${activeRange === '30d'}">
-            <span class="cost-card-head">
-              <span>Last 30 days</span>
-              <span class="num">${last30.sessionCount}s</span>
-            </span>
-            <span class="cost-card-val num">${esc(fmtUsd(last30.totalCostUsd))}</span>
-            <span class="cost-card-sub num">${fmtTok(last30.totalTokens)} · ${periodCachePct(last30)}% cache · ${fmtUsd((last30.totalCostUsd || 0) / 30)}/d</span>
-            ${(last30.cavemanSavedUsd || 0) > 0 ? `<span class="caveman-cost-pill num">Caveman ~${esc(fmtUsd(last30.cavemanSavedUsd))} saved</span>` : ''}
-          </button>
-          <button type="button" class="cost-card${activeRange === 'all' ? ' active' : ''}" data-cost-range="all" aria-pressed="${activeRange === 'all'}">
-            <span class="cost-card-head">
-              <span>All time</span>
-              <span class="num">${allTime.sessionCount}s</span>
-            </span>
-            <span class="cost-card-val num">${esc(fmtUsd(allTime.totalCostUsd))}</span>
-            <span class="cost-card-sub num">${fmtTok(allTime.totalTokens)} · ${periodCachePct(allTime)}% cache · ${allTime.totalTurns}t</span>
-            ${(allTime.cavemanSavedUsd || 0) > 0 ? `<span class="caveman-cost-pill num">Caveman ~${esc(fmtUsd(allTime.cavemanSavedUsd))} saved</span>` : ''}
-          </button>
-        </div>
-      `
-      : '';
+    const tabsHtml = `
+      <div class="period-tabs" role="tablist" aria-label="Usage period">
+        <button type="button" class="period-tab${activeRange === 'session' ? ' active' : ''}" data-cost-range="session" role="tab" aria-selected="${activeRange === 'session'}">This conv</button>
+        <button type="button" class="period-tab${activeRange === '30d' ? ' active' : ''}" data-cost-range="30d" role="tab" aria-selected="${activeRange === '30d'}"${last30 ? '' : ' disabled'}>30 days</button>
+        <button type="button" class="period-tab${activeRange === 'all' ? ' active' : ''}" data-cost-range="all" role="tab" aria-selected="${activeRange === 'all'}">All time</button>
+      </div>
+    `;
 
-    const periodLabel = activeRange === '30d' ? 'last 30 days' : 'all time';
+    const heroVal = quotaMode
+      ? activeRange === 'session'
+        ? `%${fmtPctNum(usdToQuotaPct(active.totalCostUsd, plan.windowBudgetUsd))} (${plan.windowLabel})`
+        : fmtQuota(active.totalCostUsd, { period: true })
+      : fmtUsd(active.totalCostUsd);
+
+    const heroMetaParts = [];
+    if (activeRange !== 'session') {
+      heroMetaParts.push(`${active.sessionCount}s`);
+    }
+    heroMetaParts.push(`${active.totalTurns}t`);
+    heroMetaParts.push(`${periodCachePct(active)}% cache`);
+    if (activeRange === '30d') {
+      heroMetaParts.push(`${fmtMetric((active.totalCostUsd || 0) / 30)}/d`);
+    }
+
+    const heroTip = quotaMode
+      ? `${fmtUsd(active.totalCostUsd)} API-eq. · %${fmtPctNum(usdToQuotaPct(active.totalCostUsd, plan.weeklyBudgetUsd))} of weekly ${plan.label} (${fmtUsd(plan.weeklyBudgetUsd)})`
+      : `${fmtQuota(active.totalCostUsd, { period: isPeriod })} of ${plan.label} (${plan.windowLabel})`;
+
+    const heroHtml = `
+      <div class="period-hero" title="${esc(heroTip)}">
+        <span class="period-hero-val num">${esc(heroVal)}</span>
+        <span class="period-hero-meta num">${esc(heroMetaParts.join(' · '))}</span>
+      </div>
+    `;
+
+    const periodLabel = activeRange === 'session' ? 'this conv' : activeRange === '30d' ? 'last 30 days' : 'all time';
     const modelRows = (active.byModel || [])
       .map((m) => `
-        <div class="item-row" title="in ${fmtTok(m.inputTokens)} · cache ${fmtTok(m.cachedTokens)} · out ${fmtTok(m.outputTokens)} · ${m.sessions} ${m.sessions === 1 ? 'session' : 'sessions'}">
+        <div class="item-row" title="in ${fmtTok(m.inputTokens)} · cache ${fmtTok(m.cachedTokens)} · out ${fmtTok(m.outputTokens)} · ${m.sessions} ${m.sessions === 1 ? 'session' : 'sessions'} · ${fmtUsd(m.costUsd)} (${fmtQuota(m.costUsd, { period: isPeriod })} of ${plan.label} ${plan.windowLabel})">
           <div class="item-main">
             <span class="item-name">${esc(m.label)}</span>
             <span class="badge">${m.turns} ${m.turns === 1 ? 'turn' : 'turns'}</span>
           </div>
           <div class="item-right">
             <span class="item-tok num">${fmtTok(m.totalTokens)}</span>
-            <span class="item-cost num">${esc(fmtUsd(m.costUsd))}</span>
+            <span class="item-cost num">${esc(fmtMetric(m.costUsd, { period: isPeriod }))}</span>
           </div>
         </div>
       `)
       .join('');
 
+    const totalBreakdownText = quotaMode
+      ? `in ${fmtQuota(active.inputCostUsd, { period: isPeriod })} · cache ${fmtQuota(active.cachedCostUsd, { period: isPeriod })} · out ${fmtQuota(active.outputCostUsd, { period: isPeriod })}`
+      : `in ${fmtUsd(active.inputCostUsd)} · cache ${fmtUsd(active.cachedCostUsd)} · out ${fmtUsd(active.outputCostUsd)}`;
+
+    const noteText = quotaMode
+      ? `Est. share of ${plan.label} (${plan.windowLabel} ≈ ${fmtUsd(plan.windowBudgetUsd)}, W ≈ ${fmtUsd(plan.weeklyBudgetUsd)}) · Calibrate via Custom`
+      : 'Google API rates (pricing.json) · Stored locally in SQLite';
+
     $('body-total-cost').innerHTML = `
-      ${compareCards}
-      <div class="item-row">
-        <div class="item-main"><span class="item-name">Sessions (${periodLabel})</span></div>
-        <div class="item-right"><span class="item-tok num">${active.sessionCount} ${active.sessionCount === 1 ? 'session' : 'sessions'} · ${active.totalTurns} ${active.totalTurns === 1 ? 'turn' : 'turns'}</span></div>
-      </div>
+      ${tabsHtml}
+      ${heroHtml}
       <div class="item-row" title="Uncached input ${fmtTok(active.inputTokens)} · Cache read ${fmtTok(active.cachedTokens)} · Output ${fmtTok(active.outputTokens)}">
-        <div class="item-main"><span class="item-name">Total tokens</span></div>
-        <div class="item-right"><span class="item-tok num">${fmtTok(active.totalTokens)} (in ${fmtTok(active.inputTokens)} · cache ${fmtTok(active.cachedTokens)} · out ${fmtTok(active.outputTokens)})</span></div>
+        <div class="item-main"><span class="item-name">Tokens</span></div>
+        <div class="item-right"><span class="item-tok num">${fmtTok(active.totalTokens)} (${fmtTok(active.inputTokens)} in · ${fmtTok(active.cachedTokens)} cache · ${fmtTok(active.outputTokens)} out)</span></div>
       </div>
-      <div class="item-row" title="Input ${fmtUsd(active.inputCostUsd)} · Cache ${fmtUsd(active.cachedCostUsd)} · Output ${fmtUsd(active.outputCostUsd)}">
-        <div class="item-main"><span class="item-name">Est. API cost</span></div>
-        <div class="item-right"><span class="item-cost num">${esc(fmtUsd(active.totalCostUsd))}</span></div>
+      <div class="item-row">
+        <div class="item-main"><span class="item-name">Breakdown</span></div>
+        <div class="item-right"><span class="item-tok num">${esc(totalBreakdownText)}</span></div>
       </div>
       ${(active.cavemanSavedUsd || 0) > 0 || (active.cavemanSavedTokens || 0) > 0 ? `
-      <div class="item-row" title="Estimated output API cost avoided by Caveman across ${periodLabel}">
+      <div class="item-row" title="Estimated ${quotaMode ? `${plan.label} (${plan.windowLabel}) quota` : 'output API cost'} avoided by Caveman across ${periodLabel}">
         <div class="item-main">
           <span class="item-name">Caveman savings</span>
           <span class="badge warn">~${fmtTok(active.cavemanSavedTokens || 0)} tok</span>
         </div>
-        <div class="item-right"><span class="caveman-cost-val num">~${esc(fmtUsd(active.cavemanSavedUsd || 0))}</span></div>
+        <div class="item-right"><span class="caveman-cost-val num">~${esc(fmtMetric(active.cavemanSavedUsd || 0, { period: isPeriod }))}</span></div>
       </div>` : ''}
       ${modelRows ? `<div class="total-cost-subhead">By model (${periodLabel})</div>${modelRows}` : ''}
-      <div class="caveman-note">Google API rates (pricing.json) · Stored locally in SQLite</div>
+      <div class="caveman-note">${esc(noteText)}</div>
     `;
     return true;
   }
@@ -635,13 +928,16 @@
     let visibleSections = 0;
 
     // 0. Agent & model usage
+    const plan = getActivePlan();
+    const quotaMode = isQuotaMode();
     const modelUsage = d.modelUsage || [];
     $('sec-models').classList.toggle('hidden', modelUsage.length === 0);
     if (modelUsage.length > 0) {
       visibleSections++;
       const totalTurns = modelUsage.reduce((acc, m) => acc + (m.turns || 0), 0);
       const sessionCost = Number(snap.cost?.totalUsd) || modelUsage.reduce((acc, m) => acc + (m.costUsd || 0), 0);
-      $('count-models').innerHTML = `${modelUsage.length} ${modelUsage.length === 1 ? 'model' : 'models'} · ${totalTurns} ${totalTurns === 1 ? 'turn' : 'turns'} · <span class="cost-val">${esc(fmtUsd(sessionCost))}</span>`;
+      const sessionMetricText = quotaMode ? `${fmtQuota(sessionCost)} quota` : fmtUsd(sessionCost);
+      $('count-models').innerHTML = `${modelUsage.length} ${modelUsage.length === 1 ? 'model' : 'models'} · ${totalTurns} ${totalTurns === 1 ? 'turn' : 'turns'} · <span class="cost-val">${esc(sessionMetricText)}</span>`;
       $('body-models').innerHTML = modelUsage
         .map((m) => {
           const pct = Math.min(100, Math.max(0, Number(m.tokenPercent) || 0));
@@ -652,7 +948,7 @@
           const rateNote = r.input != null
             ? ` · Rates/1M: $${r.input} in / $${r.cachedInput} cache / $${r.output} out`
             : '';
-          const tip = `${m.label} (${m.id}) · ${m.turns} turns (${m.turnPercent}%) · Uncached in: ${fmtTok(m.inputTokens)}, Cache read: ${fmtTok(m.cachedTokens)}, Out: ${fmtTok(m.outputTokens)} · Est. API cost: ${fmtUsd(m.costUsd)} (in ${fmtUsd(m.inputCostUsd)}, cache ${fmtUsd(m.cachedCostUsd)}, out ${fmtUsd(m.outputCostUsd)})${rateNote}`;
+          const tip = `${m.label} (${m.id}) · ${m.turns} turns (${m.turnPercent}%) · Uncached in: ${fmtTok(m.inputTokens)}, Cache read: ${fmtTok(m.cachedTokens)}, Out: ${fmtTok(m.outputTokens)} · Est. API cost: ${fmtUsd(m.costUsd)} (${fmtQuota(m.costUsd)} of ${plan.label} ${plan.windowLabel}) (in ${fmtUsd(m.inputCostUsd)}, cache ${fmtUsd(m.cachedCostUsd)}, out ${fmtUsd(m.outputCostUsd)})${rateNote}`;
           return `
             <div class="model-usage-item" title="${esc(tip)}">
               <div class="item-row">
@@ -669,7 +965,7 @@
                 <span class="turn-bar-bg"><span class="model-bar-fill" style="width:${pct.toFixed(1)}%"></span></span>
                 <div class="model-usage-sub-row">
                   <span class="model-usage-sub num">in ${fmtTok(m.inputTokens)} · cache ${fmtTok(m.cachedTokens)} · out ${fmtTok(m.outputTokens)}</span>
-                  <span class="item-cost num">${esc(fmtUsd(m.costUsd))}</span>
+                  <span class="item-cost num">${esc(fmtMetric(m.costUsd))}</span>
                 </div>
               </div>
             </div>
@@ -692,10 +988,9 @@
       const usd = computeCavemanUsdSavings(snap);
       const netSign = cm.netSavedTokens >= 0 ? '+' : '-';
       const netAbs = Math.abs(cm.netSavedTokens || 0);
-      const netUsdSign = usd.netSavedUsd >= 0 ? '+' : '-';
       const hasRate = usd.outRatePer1M > 0;
       $('count-caveman').innerHTML = cm.active
-        ? `~${fmtTok(cm.grossSavedTokens)} saved${usd.grossSavedUsd > 0 ? ` · <span class="cost-val">~${esc(fmtUsd(usd.grossSavedUsd))}</span>` : ''}`
+        ? `~${fmtTok(cm.grossSavedTokens)} saved${usd.grossSavedUsd > 0 ? ` · <span class="cost-val">~${esc(fmtMetric(usd.grossSavedUsd))}</span>` : ''}`
         : 'off';
       const netClass = cm.netSavedTokens >= 0 ? 'loaded' : 'warn';
       $('body-caveman').innerHTML = `
@@ -715,17 +1010,17 @@
         </div>
         <div class="item-row">
           <div class="item-main"><span class="item-name">Est. output saved (gross)</span></div>
-          <div class="item-right"><span class="item-tok num">~${fmtTok(cm.grossSavedTokens)} (${cm.effectiveReductionPct}%)${usd.grossSavedUsd > 0 ? ` · <span class="cost-val">~${esc(fmtUsd(usd.grossSavedUsd))}</span>` : ''}</span></div>
+          <div class="item-right"><span class="item-tok num">~${fmtTok(cm.grossSavedTokens)} (${cm.effectiveReductionPct}%)${usd.grossSavedUsd > 0 ? ` · <span class="cost-val">~${esc(fmtMetric(usd.grossSavedUsd))}</span>` : ''}</span></div>
         </div>
         <div class="item-row">
           <div class="item-main"><span class="item-name">Caveman overhead (rule + skills)</span></div>
-          <div class="item-right"><span class="item-tok num">${fmtTok(cm.overheadTokens)} (${fmtTok(cm.ruleTokens)} + ${fmtTok(cm.skillsIndexTokens)})${hasRate && usd.overheadUsd > 0 ? ` · ${esc(fmtUsd(usd.overheadUsd))}` : ''}</span></div>
+          <div class="item-right"><span class="item-tok num">${fmtTok(cm.overheadTokens)} (${fmtTok(cm.ruleTokens)} + ${fmtTok(cm.skillsIndexTokens)})${hasRate && usd.overheadUsd > 0 ? ` · ${esc(fmtMetric(usd.overheadUsd))}` : ''}</span></div>
         </div>
         <div class="item-row">
           <div class="item-main">
             <span class="item-name">Est. net savings</span>
             <span class="badge ${netClass}">${netSign}${fmtTok(netAbs)}</span>
-            ${hasRate ? `<span class="badge ${usd.netSavedUsd >= 0 ? 'loaded' : 'warn'}">${netUsdSign}${esc(fmtUsd(Math.abs(usd.netSavedUsd)))}</span>` : ''}
+            ${hasRate ? `<span class="badge ${usd.netSavedUsd >= 0 ? 'loaded' : 'warn'}">${esc(fmtMetricSigned(usd.netSavedUsd))}</span>` : ''}
           </div>
           <div class="item-right"><span class="item-tok num">vs ${fmtTok(cm.estimatedBaselineTokens)} baseline</span></div>
         </div>
@@ -986,9 +1281,33 @@
 
     $('empty').classList.add('hidden');
     $('panel').classList.remove('hidden');
+    syncMetricControls();
 
     $('used-pct').textContent = `${snap.usedPercent}% used`;
     $('used-tok').textContent = fmtTok(snap.usedTokens);
+
+    const plan = getActivePlan();
+    const quotaMode = isQuotaMode();
+    const sessionCost = Number(snap.cost?.totalUsd) ||
+      (snap.details?.modelUsage || []).reduce((acc, m) => acc + (Number(m.costUsd) || 0), 0);
+    const usagePill = $('session-usage-pill');
+    const hasUsage = sessionCost > 0;
+    if (usagePill) {
+      if (hasUsage) {
+        usagePill.classList.remove('hidden');
+        const p5h = fmtPctNum(usdToQuotaPct(sessionCost, plan.windowBudgetUsd));
+        const pW = fmtPctNum(usdToQuotaPct(sessionCost, plan.weeklyBudgetUsd));
+        usagePill.textContent = quotaMode
+          ? plan.windowLabel === '5h'
+            ? `${plan.label} %${p5h} (5h) / %${pW} (W)`
+            : `${plan.label} %${pW} (W)`
+          : `Session · ${fmtUsd(sessionCost)}`;
+        usagePill.title = `This conversation: ${fmtUsd(sessionCost)} API-eq. · %${p5h} (${plan.windowLabel}) / %${pW} (W) of ${plan.label}`;
+      } else {
+        usagePill.textContent = '';
+        usagePill.classList.add('hidden');
+      }
+    }
 
     const cpCount = snap.compaction?.count || 0;
     const cpSaved = snap.compaction?.totalSavedTokens || 0;
@@ -1011,12 +1330,12 @@
         cmPill.classList.toggle('off', !cm.active);
         if (cm.active) {
           const usd = computeCavemanUsdSavings(snap);
-          const usdTag = usd.grossSavedUsd > 0 ? ` (~${fmtUsd(usd.grossSavedUsd)})` : '';
-          const usdTip = usd.outRatePer1M > 0
-            ? ` · Est. USD saved: ~${fmtUsd(usd.grossSavedUsd)} (net ${usd.netSavedUsd >= 0 ? '+' : '-'}${fmtUsd(Math.abs(usd.netSavedUsd))})`
+          const metricTag = usd.grossSavedUsd > 0 ? ` (~${fmtMetric(usd.grossSavedUsd)})` : '';
+          const metricTip = usd.outRatePer1M > 0
+            ? ` · Est. saved: ~${fmtMetric(usd.grossSavedUsd)} (net ${fmtMetricSigned(usd.netSavedUsd)}) [${fmtUsd(usd.grossSavedUsd)} / ${fmtQuota(usd.grossSavedUsd)} ${plan.label}]`
             : '';
-          cmPill.textContent = `Caveman · ~${fmtTok(cm.grossSavedTokens)} saved${usdTag}`;
-          cmPill.title = `Mode: ${cm.mode} (${cm.ratePct}% prose target) · Gross saved: ~${fmtTok(cm.grossSavedTokens)} · Overhead: ${fmtTok(cm.overheadTokens)} · Net: ${cm.netSavedTokens >= 0 ? '+' : '-'}${fmtTok(Math.abs(cm.netSavedTokens))}${usdTip}`;
+          cmPill.textContent = `Caveman · ~${fmtTok(cm.grossSavedTokens)} saved${metricTag}`;
+          cmPill.title = `Mode: ${cm.mode} (${cm.ratePct}% prose target) · Gross saved: ~${fmtTok(cm.grossSavedTokens)} · Overhead: ${fmtTok(cm.overheadTokens)} · Net: ${cm.netSavedTokens >= 0 ? '+' : '-'}${fmtTok(Math.abs(cm.netSavedTokens))}${metricTip}`;
         } else {
           cmPill.textContent = 'Caveman · off';
           cmPill.title = `Caveman installed (mode: off) · Skill index overhead: ${fmtTok(cm.overheadTokens)}`;
@@ -1029,7 +1348,7 @@
 
     const metaStrip = $('meta-strip');
     if (metaStrip) {
-      metaStrip.classList.toggle('hidden', !hasCp && !hasCm);
+      metaStrip.classList.toggle('hidden', !hasCp && !hasCm && !hasUsage);
     }
 
     $('limit-tok').textContent = fmtLimit(snap.contextLimit);
@@ -1122,6 +1441,48 @@
     if (state.snap) renderVisuals(state.snap);
   });
 
+  function setMetricMode(mode) {
+    state.metricMode = mode === 'quota' ? 'quota' : 'usd';
+    try {
+      localStorage.setItem('context_panel_metric_mode', state.metricMode);
+    } catch {}
+    if (state.snap) render(state.snap);
+    else syncMetricControls();
+  }
+
+  $('metric-usd-btn')?.addEventListener('click', () => setMetricMode('usd'));
+  $('metric-quota-btn')?.addEventListener('click', () => setMetricMode('quota'));
+
+  $('plan-select')?.addEventListener('change', (e) => {
+    const val = e.target.value;
+    state.planId = ['free', 'pro', 'ultra', 'ultra20', 'custom'].includes(val) ? val : 'pro';
+    try {
+      localStorage.setItem('context_panel_plan', state.planId);
+    } catch {}
+    if (state.snap) render(state.snap);
+    else syncMetricControls();
+  });
+
+  $('custom-budget-input')?.addEventListener('input', (e) => {
+    const raw = Number(e.target.value);
+    if (!Number.isFinite(raw) || raw <= 0) return;
+    state.customBudgetUsd = Math.max(0.1, Math.min(10000, raw));
+    try {
+      localStorage.setItem('context_panel_custom_budget', String(state.customBudgetUsd));
+    } catch {}
+    if (state.snap) render(state.snap);
+  });
+
+  $('custom-budget-input')?.addEventListener('blur', () => {
+    syncMetricControls();
+  });
+
+  $('guidance-box')?.addEventListener('toggle', (e) => {
+    if (e.target.classList?.contains('guidance-history')) {
+      state.guidanceHistoryOpen = e.target.open;
+    }
+  }, true);
+
   document.addEventListener('click', (e) => {
     const fileBtn = e.target.closest('[data-open-file]');
     if (fileBtn) {
@@ -1136,8 +1497,9 @@
       return;
     }
     const costBtn = e.target.closest('[data-cost-range]');
-    if (costBtn) {
-      state.costRange = costBtn.dataset.costRange === 'all' ? 'all' : '30d';
+    if (costBtn && !costBtn.disabled) {
+      const next = costBtn.dataset.costRange;
+      state.costRange = ['session', '30d', 'all'].includes(next) ? next : 'session';
       try {
         localStorage.setItem('context_panel_cost_range', state.costRange);
       } catch {}
@@ -1181,6 +1543,7 @@
 
   // Initial boot
   (async () => {
+    syncMetricControls();
     if (window.sidecar?.getWorkspaceUris) {
       try {
         state.workspaces = await window.sidecar.getWorkspaceUris();
