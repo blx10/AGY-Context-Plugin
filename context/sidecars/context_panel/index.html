@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:ROND,opsz,slnt,wdth,wght@0..100,6..144,-10..0,92..100,100..1000&family=Google+Sans+Code:ital,wght@0,300..800;1,300..800&display=swap">
-  <link rel="stylesheet" href="/styles.css?v=1.11.0">
+  <link rel="stylesheet" href="/styles.css?v=1.13.0">
 </head>
 <body>
   <div id="loading" class="loading" aria-live="polite" aria-busy="true">
@@ -63,36 +63,7 @@
         <div id="bar-wrap" class="bar-track" role="img" aria-label="Context window breakdown bar"></div>
         <div id="grid-wrap" class="cell-grid hidden" role="img" aria-label="Proportional context cell grid"></div>
 
-        <div class="metric-toolbar" aria-label="Plan and cost display settings">
-          <div class="plan-controls">
-            <select id="plan-select" class="plan-select" aria-label="Antigravity subscription plan" title="Select your Antigravity plan to estimate quota share">
-              <option value="free">Free (weekly)</option>
-              <option value="pro">AI Pro (5h)</option>
-              <option value="ultra">AI Ultra 5x (5h)</option>
-              <option value="ultra20">AI Ultra 20x (5h)</option>
-              <option value="custom">Custom</option>
-            </select>
-            <label id="custom-budget-wrap" class="custom-budget-wrap hidden" title="Window quota budget in USD API-equivalent">
-              <span>$</span>
-              <input id="custom-budget-input" class="custom-budget-input num" type="number" min="0.1" max="10000" step="5" value="55" aria-label="Custom window budget in USD">
-            </label>
-          </div>
-          <div class="toolbar-right">
-            <button type="button" id="log-quota-btn" class="log-quota-btn" title="Log current Antigravity 5h/weekly remaining % to SQLite for calibration">Log %</button>
-            <div class="segmented" role="group" aria-label="Cost or quota display mode">
-              <button type="button" id="metric-usd-btn" class="seg-btn seg-text on" data-metric="usd" aria-pressed="true" title="Show estimated USD API cost and savings">USD</button>
-              <button type="button" id="metric-quota-btn" class="seg-btn seg-text" data-metric="quota" aria-pressed="false" title="Show estimated plan quota consumption and savings">Quota</button>
-            </div>
-          </div>
-        </div>
-
-        <div id="quota-log-bar" class="quota-log-bar hidden" aria-label="Log real quota checkpoint">
-          <label class="quota-log-field">5h %<input id="log-5h-input" type="number" min="0" max="100" step="1" placeholder="98" class="num"></label>
-          <label class="quota-log-field">W %<input id="log-w-input" type="number" min="0" max="100" step="1" placeholder="95" class="num"></label>
-          <button type="button" id="log-quota-save" class="quota-log-save">Save</button>
-          <span id="quota-log-status" class="quota-log-status"></span>
-        </div>
-
+        <div id="live-quota-strip" class="live-quota-strip hidden" aria-label="Live Antigravity account quota"></div>
         <div id="kpi-grid" class="kpi-grid" aria-label="Quota and efficiency metrics"></div>
         <div id="guidance-box" class="guidance-list hidden" aria-label="Quota efficiency guidance"></div>
 
@@ -215,6 +186,6 @@
     </div>
   </section>
 
-  <script src="/app.js?v=1.11.0"></script>
+  <script src="/app.js?v=1.13.0"></script>
 </body>
 </html>

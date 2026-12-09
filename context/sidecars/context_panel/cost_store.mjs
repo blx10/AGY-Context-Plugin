@@ -40,29 +40,8 @@ export class CostStore {
         output_cost_usd REAL NOT NULL DEFAULT 0,
         caveman_saved_tokens INTEGER NOT NULL DEFAULT 0,
         caveman_saved_usd REAL NOT NULL DEFAULT 0,
-        quota_plan_id TEXT DEFAULT 'pro',
-        quota_start_5h_pct REAL,
-        quota_start_w_pct REAL,
-        quota_end_5h_pct REAL,
-        quota_end_w_pct REAL,
-        quota_start_at TEXT,
-        quota_end_at TEXT,
         last_step_at TEXT,
         updated_at INTEGER NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS quota_checkpoints (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        recorded_at TEXT NOT NULL,
-        conversation_id TEXT,
-        plan_id TEXT NOT NULL,
-        real_5h_remaining_pct REAL,
-        real_w_remaining_pct REAL,
-        est_5h_usd REAL NOT NULL DEFAULT 0,
-        est_7d_usd REAL NOT NULL DEFAULT 0,
-        conv_usd REAL NOT NULL DEFAULT 0,
-        conv_tokens INTEGER NOT NULL DEFAULT 0,
-        note TEXT
       );
 
       CREATE TABLE IF NOT EXISTS session_models (
@@ -87,20 +66,6 @@ export class CostStore {
     if (!cols.has('caveman_saved_usd')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN caveman_saved_usd REAL NOT NULL DEFAULT 0');
     }
-    const extraSessionCols = [
-      ['quota_plan_id', "TEXT DEFAULT 'pro'"],
-      ['quota_start_5h_pct', 'REAL'],
-      ['quota_start_w_pct', 'REAL'],
-      ['quota_end_5h_pct', 'REAL'],
-      ['quota_end_w_pct', 'REAL'],
-      ['quota_start_at', 'TEXT'],
-      ['quota_end_at', 'TEXT'],
-    ];
-    for (const [col, def] of extraSessionCols) {
-      if (!cols.has(col)) {
-        this.db.exec(`ALTER TABLE sessions ADD COLUMN ${col} ${def}`);
-      }
-    }
 
     this._stmtGetSig = this.db.prepare(
       'SELECT transcript_mtime, transcript_size, pricing_version FROM sessions WHERE conversation_id = ?'
@@ -114,10 +79,8 @@ export class CostStore {
         turns, input_tokens, cached_tokens, output_tokens, total_tokens,
         cost_usd, input_cost_usd, cached_cost_usd, output_cost_usd,
         caveman_saved_tokens, caveman_saved_usd,
-        quota_plan_id, quota_start_5h_pct, quota_start_w_pct,
-        quota_end_5h_pct, quota_end_w_pct, quota_start_at, quota_end_at,
         last_step_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(conversation_id) DO UPDATE SET
         transcript_mtime = excluded.transcript_mtime,
         transcript_size = excluded.transcript_size,
@@ -133,13 +96,6 @@ export class CostStore {
         output_cost_usd = excluded.output_cost_usd,
         caveman_saved_tokens = excluded.caveman_saved_tokens,
         caveman_saved_usd = excluded.caveman_saved_usd,
-        quota_plan_id = COALESCE(excluded.quota_plan_id, sessions.quota_plan_id),
-        quota_start_5h_pct = COALESCE(sessions.quota_start_5h_pct, excluded.quota_start_5h_pct),
-        quota_start_w_pct = COALESCE(sessions.quota_start_w_pct, excluded.quota_start_w_pct),
-        quota_end_5h_pct = COALESCE(excluded.quota_end_5h_pct, sessions.quota_end_5h_pct),
-        quota_end_w_pct = COALESCE(excluded.quota_end_w_pct, sessions.quota_end_w_pct),
-        quota_start_at = COALESCE(sessions.quota_start_at, excluded.quota_start_at),
-        quota_end_at = COALESCE(excluded.quota_end_at, sessions.quota_end_at),
         last_step_at = excluded.last_step_at,
         updated_at = excluded.updated_at
     `);
@@ -182,18 +138,6 @@ export class CostStore {
       FROM sessions
       WHERE turns > 0 AND ${sinceFilter()}
     `);
-    this._stmtWindowUsd = this.db.prepare(`
-      SELECT COALESCE(SUM(cost_usd), 0) AS usd
-      FROM sessions
-      WHERE turns > 0 AND ${sinceFilter()}
-    `);
-    this._stmtInsertCheckpoint = this.db.prepare(`
-      INSERT INTO quota_checkpoints (
-        recorded_at, conversation_id, plan_id,
-        real_5h_remaining_pct, real_w_remaining_pct,
-        est_5h_usd, est_7d_usd, conv_usd, conv_tokens, note
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
     this._stmtByModel = this.db.prepare(`
       SELECT
         model_id AS id,
@@ -230,54 +174,6 @@ export class CostStore {
   }
 
   /**
-   * Compute cumulative API-equivalent USD spend in the last 5h and 7d windows.
-   */
-  getWindowUsageUsd(nowMs = Date.now()) {
-    const ms5h = nowMs - 5 * 3600 * 1000;
-    const ms7d = nowMs - 7 * 86400 * 1000;
-    const r5h = this._stmtWindowUsd.get(new Date(ms5h).toISOString(), ms5h);
-    const r7d = this._stmtWindowUsd.get(new Date(ms7d).toISOString(), ms7d);
-    return {
-      usd5h: Number(r5h?.usd) || 0,
-      usd7d: Number(r7d?.usd) || 0,
-    };
-  }
-
-  /**
-   * Record a user-observed Antigravity quota checkpoint alongside estimated window spend.
-   */
-  recordQuotaCheckpoint({
-    conversationId = null,
-    planId = 'pro',
-    real5hRemainingPct = null,
-    realWRemainingPct = null,
-    convUsd = 0,
-    convTokens = 0,
-    note = '',
-  } = {}) {
-    const recordedAt = new Date().toISOString();
-    const { usd5h, usd7d } = this.getWindowUsageUsd();
-    const info = this._stmtInsertCheckpoint.run(
-      recordedAt,
-      conversationId || null,
-      String(planId || 'pro'),
-      real5hRemainingPct,
-      realWRemainingPct,
-      usd5h,
-      usd7d,
-      Number(convUsd) || 0,
-      Math.round(Number(convTokens) || 0),
-      String(note || '')
-    );
-    return {
-      id: Number(info.lastInsertRowid || 0),
-      recordedAt,
-      est5hUsd: usd5h,
-      est7dUsd: usd7d,
-    };
-  }
-
-  /**
    * Upsert a single conversation's direct usage if its transcript or pricing changed.
    */
   upsertSessionUsage({
@@ -289,7 +185,6 @@ export class CostStore {
     cavemanSavedTokens = 0,
     cavemanSavedUsd = 0,
     lastStepAt = null,
-    quotaSnapshot = null,
   }) {
     if (!conversationId || !ID_RE.test(conversationId)) return false;
     const mtime = Number(transcriptMtime) || 0;
@@ -332,11 +227,6 @@ export class CostStore {
     const cmSavedTok = Math.max(0, Math.round(Number(cavemanSavedTokens) || 0));
     const cmSavedUsd = Math.max(0, Number(cavemanSavedUsd) || 0);
 
-    const qPlan = quotaSnapshot?.planId ? String(quotaSnapshot.planId) : null;
-    const qEnd5h = Number.isFinite(quotaSnapshot?.end5hPct) ? quotaSnapshot.end5hPct : null;
-    const qEndW = Number.isFinite(quotaSnapshot?.endWPct) ? quotaSnapshot.endWPct : null;
-    const qAt = quotaSnapshot?.at ? String(quotaSnapshot.at) : null;
-
     const now = Date.now();
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -356,13 +246,6 @@ export class CostStore {
         outputCostUsd,
         cmSavedTok,
         cmSavedUsd,
-        qPlan || 'pro',
-        qEnd5h,
-        qEndW,
-        qEnd5h,
-        qEndW,
-        qAt,
-        qAt,
         lastStepAt || null,
         now
       );

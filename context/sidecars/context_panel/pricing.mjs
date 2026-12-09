@@ -19,13 +19,7 @@ const FALLBACK_CONFIG = {
   currency: 'USD',
   unit: 'per_1m_tokens',
   source: 'Google Gemini Developer API (Paid Tier Standard)',
-  updatedAt: '2026-12-03',
-  plans: {
-    free: { label: 'Free', windowLabel: 'weekly', windowBudgetUsd: 35, weeklyBudgetUsd: 35 },
-    pro: { label: 'AI Pro', windowLabel: '5h', windowBudgetUsd: 55, weeklyBudgetUsd: 275 },
-    ultra: { label: 'AI Ultra 5x', windowLabel: '5h', windowBudgetUsd: 275, weeklyBudgetUsd: 1375 },
-    ultra20: { label: 'AI Ultra 20x', windowLabel: '5h', windowBudgetUsd: 1100, weeklyBudgetUsd: 5500 },
-  },
+  updatedAt: '2026-12-08',
   default: {
     label: 'Default (Gemini Pro tier)',
     input: 2.0,
@@ -75,7 +69,6 @@ export function loadPricingConfig() {
       updatedAt: parsed.updatedAt || '2026-12-03',
       version: `${parsed.updatedAt || 'unknown'}:${Math.round(st.mtimeMs)}`,
       path,
-      plans: parsed.plans && typeof parsed.plans === 'object' ? parsed.plans : FALLBACK_CONFIG.plans,
       default: parsed.default || FALLBACK_CONFIG.default,
       models: parsed.models && typeof parsed.models === 'object' ? parsed.models : {},
     };

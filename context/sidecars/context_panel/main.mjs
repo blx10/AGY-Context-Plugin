@@ -6,7 +6,8 @@
  * and customization discovery at zero token / zero request cost.
  */
 
-import { readFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -61,8 +62,87 @@ function parseWorkspaceUris(raw) {
 const app = new SidecarApp();
 const costStore = new CostStore();
 const SYNC_INTERVAL_MS = 30_000;
+const LIVE_QUOTA_TTL_MS = 60_000;
 let lastHistorySyncAt = 0;
 let historySyncInFlight = false;
+let liveQuotaCache = { data: null, fetchedAtMs: 0, error: null };
+let liveQuotaInFlight = null;
+
+function resolveAgyBin() {
+  const candidates = [
+    process.env.AGY_BIN,
+    '/opt/homebrew/bin/agy',
+    '/usr/local/bin/agy',
+    join(homedir(), '.local', 'bin', 'agy'),
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return 'agy';
+}
+
+function parseAgyUsageJson(stdout) {
+  const raw = String(stdout || '').trim();
+  const start = raw.indexOf('{');
+  if (start < 0) return null;
+  const parsed = JSON.parse(raw.slice(start));
+  const data = parsed?.command?.data;
+  if (!data || !Array.isArray(data.groups)) return null;
+  const groups = data.groups.map((g) => ({
+    name: String(g.name || ''),
+    description: String(g.description || ''),
+    buckets: (Array.isArray(g.buckets) ? g.buckets : []).map((b) => ({
+      id: String(b.id || ''),
+      name: String(b.name || ''),
+      window: String(b.window || ''),
+      remainingFraction: Number.isFinite(Number(b.remaining_fraction)) ? Number(b.remaining_fraction) : null,
+      remainingPct: Number.isFinite(Number(b.remaining_fraction))
+        ? Number((Number(b.remaining_fraction) * 100).toFixed(1))
+        : null,
+      resetTime: b.reset_time || null,
+      description: String(b.description || ''),
+    })),
+  }));
+  return {
+    source: 'agy usage',
+    fetchedAt: new Date().toISOString(),
+    description: String(data.description || ''),
+    groups,
+  };
+}
+
+function fetchLiveQuota(force = false) {
+  const now = Date.now();
+  if (!force && liveQuotaCache.data && now - liveQuotaCache.fetchedAtMs < LIVE_QUOTA_TTL_MS) {
+    return Promise.resolve(liveQuotaCache.data);
+  }
+  if (liveQuotaInFlight) return liveQuotaInFlight;
+
+  const bin = resolveAgyBin();
+  liveQuotaInFlight = new Promise((resolve) => {
+    execFile(bin, ['usage', '--json'], { timeout: 12_000, maxBuffer: 512 * 1024 }, (err, stdout) => {
+      liveQuotaInFlight = null;
+      if (!err && stdout) {
+        try {
+          const parsed = parseAgyUsageJson(stdout);
+          if (parsed) {
+            liveQuotaCache = { data: parsed, fetchedAtMs: Date.now(), error: null };
+            resolve(parsed);
+            return;
+          }
+        } catch (parseErr) {
+          liveQuotaCache.error = String(parseErr?.message || 'parse_error');
+        }
+      } else {
+        liveQuotaCache.error = String(err?.message || 'agy_usage_failed');
+      }
+      resolve(liveQuotaCache.data);
+    });
+  });
+  return liveQuotaInFlight;
+}
+
+fetchLiveQuota(false);
 
 function scheduleHistorySync() {
   const now = Date.now();
@@ -119,15 +199,8 @@ app.api(
       return { conversationId: conv, found: false };
     }
 
-    const pricingCfg = loadPricingConfig();
-    const planId = typeof data.plan === 'string' && pricingCfg.plans?.[data.plan] ? data.plan : 'pro';
-    const activePlan = pricingCfg.plans?.[planId] || { windowBudgetUsd: 55, weeklyBudgetUsd: 275 };
-
     if (snap.transcriptStats?.activeSize >= 0) {
       try {
-        const win = costStore.getWindowUsageUsd();
-        const end5hPct = Number(((win.usd5h / Math.max(0.1, activePlan.windowBudgetUsd || 55)) * 100).toFixed(2));
-        const endWPct = Number(((win.usd7d / Math.max(0.1, activePlan.weeklyBudgetUsd || 275)) * 100).toFixed(2));
         costStore.upsertSessionUsage({
           conversationId: conv,
           transcriptMtime: snap.transcriptStats.activeMtime,
@@ -137,16 +210,14 @@ app.api(
           cavemanSavedTokens: snap.caveman?.grossSavedTokens || 0,
           cavemanSavedUsd: snap.caveman?.savedUsd || 0,
           lastStepAt: snap.lastStepAt,
-          quotaSnapshot: {
-            planId,
-            end5hPct,
-            endWPct,
-            at: snap.lastStepAt || new Date().toISOString(),
-          },
         });
       } catch {}
     }
     scheduleHistorySync();
+    if (!liveQuotaCache.data || Date.now() - liveQuotaCache.fetchedAtMs >= LIVE_QUOTA_TTL_MS) {
+      fetchLiveQuota(false);
+    }
+    const liveQuota = liveQuotaCache.data;
     const totalCost = costStore.getTotalUsageSummary(snap.cost?.currency || 'USD');
 
     const subSig = snap.details.spawnedSubagents
@@ -183,38 +254,26 @@ app.api(
       totalCost.last30Days?.totalTokens || 0,
       (totalCost.last30Days?.totalCostUsd || 0).toFixed(6),
       (totalCost.last30Days?.cavemanSavedUsd || 0).toFixed(6),
+      liveQuota?.fetchedAt || '',
     ].join('|');
 
     if (data.etag && data.etag === etag) {
       return { conversationId: conv, found: true, unchanged: true, etag };
     }
 
-    return { ...snap, totalCost, plans: pricingCfg.plans, etag };
+    return { ...snap, totalCost, liveQuota, etag };
   },
   'GET'
 );
 
 app.api(
-  '/api/quota-checkpoint',
+  '/api/live-quota',
   async (data) => {
-    const parsePct = (v) => {
-      if (v === null || v === undefined || v === '') return null;
-      const n = Number(v);
-      if (!Number.isFinite(n) || n < 0 || n > 100) return null;
-      return Number(n.toFixed(2));
-    };
-    const saved = costStore.recordQuotaCheckpoint({
-      conversationId: typeof data.conversationId === 'string' ? data.conversationId.trim() : null,
-      planId: typeof data.planId === 'string' && data.planId.trim() ? data.planId.trim() : 'pro',
-      real5hRemainingPct: parsePct(data.real5hRemainingPct),
-      realWRemainingPct: parsePct(data.realWRemainingPct),
-      convUsd: Number(data.convUsd) || 0,
-      convTokens: Number(data.convTokens) || 0,
-      note: typeof data.note === 'string' ? data.note.slice(0, 200) : '',
-    });
-    return { ok: true, ...saved };
+    const force = data.refresh === '1' || data.refresh === 'true';
+    const liveQuota = await fetchLiveQuota(force);
+    return { ok: Boolean(liveQuota), liveQuota, error: liveQuota ? null : liveQuotaCache.error };
   },
-  'POST'
+  'GET'
 );
 
 app.run();
