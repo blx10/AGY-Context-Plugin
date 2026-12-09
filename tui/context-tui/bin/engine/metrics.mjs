@@ -118,6 +118,30 @@ const LIVE_QUOTA_TTL_MS = 60_000;
 let liveQuotaCache = { data: null, fetchedAtMs: 0, error: null };
 let liveQuotaInFlight = null;
 
+function liveQuotaCacheFile() {
+  return join(getSidecarDataDir(), 'live_quota_cache.json');
+}
+
+function readDiskLiveQuotaCache() {
+  try {
+    const p = liveQuotaCacheFile();
+    if (!existsSync(p)) return null;
+    const parsed = JSON.parse(readFileSync(p, 'utf-8'));
+    if (parsed && parsed.data && Number.isFinite(parsed.fetchedAtMs)) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function writeDiskLiveQuotaCache(entry) {
+  try {
+    const p = liveQuotaCacheFile();
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, JSON.stringify({ data: entry.data, fetchedAtMs: entry.fetchedAtMs }), 'utf-8');
+  } catch {}
+}
+
 function resolveAgyBin() {
   const candidates = [
     process.env.AGY_BIN,
@@ -166,6 +190,13 @@ export function fetchLiveQuota(force = false, timeoutMs = 8000) {
   if (!force && liveQuotaCache.data && now - liveQuotaCache.fetchedAtMs < LIVE_QUOTA_TTL_MS) {
     return Promise.resolve(liveQuotaCache.data);
   }
+  if (!force) {
+    const disk = readDiskLiveQuotaCache();
+    if (disk && now - disk.fetchedAtMs < LIVE_QUOTA_TTL_MS) {
+      liveQuotaCache = { data: disk.data, fetchedAtMs: disk.fetchedAtMs, error: null };
+      return Promise.resolve(disk.data);
+    }
+  }
   if (liveQuotaInFlight) return liveQuotaInFlight;
 
   const bin = resolveAgyBin();
@@ -177,6 +208,7 @@ export function fetchLiveQuota(force = false, timeoutMs = 8000) {
           const parsed = parseAgyUsageJson(stdout);
           if (parsed) {
             liveQuotaCache = { data: parsed, fetchedAtMs: Date.now(), error: null };
+            writeDiskLiveQuotaCache(liveQuotaCache);
             resolve(parsed);
             return;
           }
