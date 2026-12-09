@@ -825,7 +825,8 @@ export function renderCompactLines(snap, options = {}) {
 }
 
 /**
- * Single-line status bar output for `~/.gemini/antigravity-cli/settings.json` `statusLine`.
+ * Multi-line (2-line) rich status bar output for `~/.gemini/antigravity-cli/settings.json` `statusLine`.
+ * Embedded directly inside the `agy` CLI TUI at the bottom bar.
  */
 export function renderStatusLine(snap, options = {}) {
   const S = createStyler(options.color !== false);
@@ -837,29 +838,77 @@ export function renderStatusLine(snap, options = {}) {
     Number(snap.cost?.totalUsd) ||
     (snap.details?.modelUsage || []).reduce((acc, m) => acc + (Number(m.costUsd) || 0), 0);
 
-  const parts = [
-    `${S.tone(usedTone, `Ctx ${snap.usedPercent}%`)} ${S.gray(`(${fmtTok(snap.usedTokens)}/${fmtLimit(snap.contextLimit)})`)}`,
-    `Cache ${S.bold(`${eff.lastHit}%`)}`,
-    `Eff ${S.tone(eff.scoreTone, `${eff.score}`)}`,
-    S.green(fmtUsd(sessionCost)),
-  ];
+  // Line 1: Mini stacked bar + context % + cache hit/saved + efficiency + cost (conv + 30d)
+  const miniBar = progressBar(snap.usedPercent, 10, usedTone, S);
+  const savedStr = eff.cacheSavedUsd >= 0.005 ? S.green(` (+${fmtUsd(eff.cacheSavedUsd)})`) : '';
+  const d30Cost = Number(snap.totalCost?.last30Days?.totalCostUsd || 0);
+  const costStr =
+    d30Cost > 0
+      ? `${S.green(fmtUsd(sessionCost))} ${S.gray(`(30d ${fmtUsd(d30Cost)})`)}`
+      : S.green(fmtUsd(sessionCost));
 
-  // Add active model's 5h quota if available
+  const line1Parts = [
+    `${S.tone(usedTone, `Ctx ${snap.usedPercent}%`)} ${miniBar} ${S.gray(`${fmtTok(snap.usedTokens)}/${fmtLimit(snap.contextLimit)}`)}`,
+    `Cache ${S.bold(`${eff.lastHit}%`)}${savedStr}`,
+    `Eff ${S.tone(eff.scoreTone, `${eff.score}`)}`,
+    costStr,
+  ];
+  const line1 = line1Parts.join(S.gray(' · '));
+
+  if (options.singleLine) return line1;
+
+  // Line 2: Live quotas (all groups: 5h + wk) + Caveman savings + top 3 categories
+  const line2Parts = [];
+
   const groups = snap.liveQuota?.groups || [];
   if (groups.length > 0) {
-    const modelId = String(snap.model?.id || '').toLowerCase();
-    const match =
-      groups.find((g) => modelId.includes('claude') && /claude/i.test(g.name)) ||
-      groups.find((g) => modelId.includes('gemini') && /gemini/i.test(g.name)) ||
-      groups[0];
-    const b5h = match?.buckets?.find((b) => b.window === '5h');
-    if (b5h && b5h.remainingPct != null) {
-      const pct = Number(b5h.remainingPct);
-      parts.push(`5h ${S.tone(quotaTone(pct), `${pct.toFixed(0)}%`)}`);
-    }
+    const qSegs = groups.map((g) => {
+      const shortName = String(g.name || '')
+        .replace(/Claude and GPT models?/i, 'Claude/GPT')
+        .replace(/Claude and GPT/i, 'Claude/GPT')
+        .replace(/\s+models?$/i, '')
+        .trim();
+      const b5h = g.buckets?.find((b) => b.window === '5h');
+      const bW = g.buckets?.find((b) => b.window === 'weekly');
+      const bits = [];
+      if (b5h && b5h.remainingPct != null) {
+        const p = Number(b5h.remainingPct);
+        bits.push(`5h ${S.tone(quotaTone(p), `${p.toFixed(0)}%`)}`);
+      }
+      if (bW && bW.remainingPct != null) {
+        const p = Number(bW.remainingPct);
+        bits.push(`wk ${S.tone(quotaTone(p), `${p.toFixed(0)}%`)}`);
+      }
+      return `${S.bold(shortName)} ${bits.join(' ')}`;
+    });
+    line2Parts.push(`${S.green('●')} ${qSegs.join(S.gray(' | '))}`);
   }
 
-  return parts.join(S.gray(' · '));
+  if (snap.caveman?.active && snap.caveman.grossSavedTokens > 0) {
+    line2Parts.push(S.cyan(`Caveman ~${fmtTok(snap.caveman.grossSavedTokens)}`));
+  }
+
+  const catShorts = [
+    ['systemPrompt', 'Sys'],
+    ['systemTools', 'Tools'],
+    ['toolCalls', 'Calls'],
+    ['skills', 'Skills'],
+    ['messages', 'Msgs'],
+    ['agentResponses', 'Agent'],
+    ['mcpTools', 'MCP'],
+    ['rulesMemory', 'Rules'],
+  ];
+  const topCats = catShorts
+    .map(([k, label]) => ({ label, v: Number(snap.categories?.[k] || 0) }))
+    .filter((c) => c.v > 0)
+    .sort((a, b) => b.v - a.v)
+    .slice(0, 3)
+    .map((c) => `${S.gray(c.label)} ${fmtTok(c.v)}`);
+  if (topCats.length > 0) {
+    line2Parts.push(topCats.join(' '));
+  }
+
+  return line2Parts.length > 0 ? `${line1}\n${line2Parts.join(S.gray(' · '))}` : line1;
 }
 
 /**

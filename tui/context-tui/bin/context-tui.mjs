@@ -11,7 +11,8 @@
  *   `agy` CLI `--statusline` modes
  */
 
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { openRightPane } from './engine/pane.mjs';
 import {
   closeCostStore,
   listConversationsFiltered,
@@ -38,10 +39,12 @@ Usage:
 Modes:
   (default in TTY)    Launch interactive live-updating TUI dashboard
   --watch             Force interactive TUI mode
+  --pane, --split     Open live TUI in a right-side pane/window (tmux/zellij/WezTerm/Kitty/iTerm2/Terminal.app)
   --once              Print snapshot once and exit (default when non-TTY)
   --compact           Print concise summary card (great for /context-tui in chat)
   --json              Output full structured JSON snapshot
-  --statusline        Output 1-line status bar for agy CLI settings.json statusLine
+  --statusline        Output 2-line live status bar for agy CLI settings.json statusLine
+  --single-line       Compact 1-line output for --statusline
   --list              List recent Antigravity CLI & App conversations
 
 Options:
@@ -79,6 +82,7 @@ function parseArgs(argv) {
     showHistory: false,
     workspaces: [],
     noQuota: false,
+    singleLine: false,
     color: !process.env.NO_COLOR && process.env.TERM !== 'dumb',
     help: false,
     version: false,
@@ -89,6 +93,7 @@ function parseArgs(argv) {
     if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg === '-v' || arg === '--version') opts.version = true;
     else if (arg === '--watch') opts.mode = 'watch';
+    else if (arg === '--pane' || arg === '--split') opts.mode = 'pane';
     else if (arg === '--once') opts.mode = 'once';
     else if (arg === '--compact') opts.mode = 'compact';
     else if (arg === '--json') opts.mode = 'json';
@@ -98,6 +103,7 @@ function parseArgs(argv) {
     else if (arg === '--expand') opts.expandInline = true;
     else if (arg === '--history') opts.showHistory = true;
     else if (arg === '--no-quota') opts.noQuota = true;
+    else if (arg === '--single-line') opts.singleLine = true;
     else if (arg === '--no-color') opts.color = false;
     else if (arg === '--conv' && argv[i + 1]) opts.conv = argv[++i];
     else if (arg === '--source' && argv[i + 1]) opts.source = argv[++i].toLowerCase();
@@ -190,7 +196,9 @@ async function runStatusLine(opts) {
     includeLiveQuota: !opts.noQuota,
     syncHistory: false,
   });
-  process.stdout.write(`${renderStatusLine(snap, { color: opts.color })}\n`);
+  process.stdout.write(
+    `${renderStatusLine(snap, { color: opts.color, singleLine: opts.singleLine })}\n`
+  );
 }
 
 async function runSnapshot(opts) {
@@ -461,7 +469,17 @@ async function main() {
   }
 
   try {
-    if (opts.mode === 'list') {
+    if (opts.mode === 'pane') {
+      const scriptPath = fileURLToPath(import.meta.url);
+      const res = openRightPane(scriptPath, opts);
+      if (res.ok) {
+        console.log(`Context TUI opened on the right (${res.backend}).`);
+      } else {
+        console.error(`Could not open right pane: ${res.reason}`);
+        process.exitCode = 1;
+      }
+      return;
+    } else if (opts.mode === 'list') {
       await runList(opts);
     } else if (opts.mode === 'statusline') {
       await runStatusLine(opts);

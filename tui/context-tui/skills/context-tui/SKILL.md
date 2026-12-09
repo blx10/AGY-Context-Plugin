@@ -14,17 +14,14 @@ Inspect live context window usage, prompt cache efficiency, model costs, Caveman
    - `.agents/plugins/context-tui/bin/context-tui.mjs` (workspace install)
    - `./tui/context-tui/bin/context-tui.mjs` (repo checkout)
 2. Run it via `run_command` for the current conversation (pass `--conv <conversation-id>` if known from `<user_information>`):
-   - Default `/context-tui`: `node <bin> --once --no-color` (or `--compact --no-color` if the user asked for a brief summary)
+   - Default `/context-tui`: `node <bin> --once --no-color --conv <conversation-id>` (or `--compact --no-color` if the user asked for a brief summary)
    - If the user asked for all details / drill-downs: add `--all --expand --history`
    - If the user asked for 10x10 grid view: add `--view grid`
    - If the user asked for 30-day or all-time cost: add `--period 30d` or `--period all`
    - If the user asked for JSON: add `--json`
+   - If the user explicitly asked for an in-window right split pane (tmux / zellij / WezTerm / Kitty / iTerm2): `node <bin> --pane --conv <conversation-id>`
 3. Present the output clearly in a fenced code block so alignment stays intact.
-4. Also mention that for a live auto-refreshing full-screen terminal dashboard (with keyboard toggles `v` bar/grid, `p` period, `e` expand, `h` history, `1-9/0` sections, `c` switch conversation, `r` refresh), they can run in a split terminal:
-   ```bash
-   node ~/.gemini/config/plugins/context-tui/bin/context-tui.mjs --watch
-   ```
-5. If the user asks to add live context metrics to the `agy` CLI status bar, show them the `statusLine` snippet for `~/.gemini/antigravity-cli/settings.json`:
+4. If the user asks to embed live context metrics inside `agy` CLI TUI's status bar, show or configure the `statusLine` snippet in `~/.gemini/antigravity-cli/settings.json`:
    ```json
    {
      "statusLine": {
