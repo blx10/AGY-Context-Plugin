@@ -1,8 +1,27 @@
-AGY Context Plugin (v1.3.0) - Kurulum
+AGY Context Plugin (v1.3.0) - GUI & TUI Kurulum
 
-1. Gereksinim: Node.js kurulu olmalidir (node -v).
-2. Bu ZIP icindeki context klasorunu su dizine cikarin:
-   - Windows: %USERPROFILE%\.gemini\config\plugins\context
+Gereksinim: Node.js kurulu olmalidir (node -v).
+
+--- 1. GUI Plugini (Antigravity App) ---
+1. gui/context klasorunu plugins dizinine kopyalayin:
    - macOS / Linux: ~/.gemini/config/plugins/context
-3. Antigravity yi yeniden baslatin.
-4. Sohbette /context yazarak paneli acin.
+   - Windows:       %USERPROFILE%\.gemini\config\plugins\context
+2. Antigravity'yi yeniden baslatin.
+3. Sohbette /context yazarak yan paneli acin.
+
+--- 2. TUI Plugini (Antigravity CLI - agy) ---
+1. Komutla kurun:
+   agy plugin install ./tui/context-tui
+   (veya tui/context-tui klasorunu ~/.gemini/config/plugins/context-tui altina kopyalayin)
+2. agy sohbetinde /context-tui yazarak anlik raporu gorun.
+3. Canli tam ekran terminal paneli icin:
+   node ~/.gemini/config/plugins/context-tui/bin/context-tui.mjs
+   Kisa yollar: [v] Bar/Grid, [p] Donem, [e] Alt satirlar, [h] Gecmis,
+                [1-9,0/a] Detaylar, [c] Sohbet degistir, [r] Yenile, [q] Cikis
+4. (Opsiyonel) agy alt durum cubuguna eklemek icin ~/.gemini/antigravity-cli/settings.json:
+   {
+     "statusLine": {
+       "command": "node ~/.gemini/config/plugins/context-tui/bin/context-tui.mjs --statusline",
+       "stack_with_default": true
+     }
+   }

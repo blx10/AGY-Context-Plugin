@@ -1,0 +1,152 @@
+{
+  "currency": "USD",
+  "unit": "per_1m_tokens",
+  "source": "Google Gemini Developer API (Paid Tier Standard)",
+  "updatedAt": "2026-12-08",
+  "default": {
+    "label": "Default (Gemini Pro tier)",
+    "input": 2.0,
+    "cachedInput": 0.2,
+    "output": 12.0,
+    "longContextThreshold": 200000,
+    "longContext": {
+      "input": 4.0,
+      "cachedInput": 0.4,
+      "output": 18.0
+    }
+  },
+  "models": {
+    "gemini-4-carbon": {
+      "input": 4.0,
+      "cachedInput": 0.2,
+      "output": 20.0
+    },
+    "gemini-pro-orchestrator": {
+      "alias": "gemini-4-carbon"
+    },
+    "gemini-4-neon": {
+      "input": 3.0,
+      "cachedInput": 0.15,
+      "output": 15.0
+    },
+    "gemini-4-argon": {
+      "input": 4.0,
+      "cachedInput": 0.2,
+      "output": 20.0
+    },
+    "gemini-pro-orchestrator-argon": {
+      "alias": "gemini-4-argon"
+    },
+    "gemini-4-hydrogen": {
+      "input": 1.5,
+      "cachedInput": 0.075,
+      "output": 7.5
+    },
+    "gemini-3.8-flash": {
+      "input": 0.75,
+      "cachedInput": 0.075,
+      "output": 3.75
+    },
+    "gemini-3.7-flash": {
+      "alias": "gemini-3.8-flash"
+    },
+    "gemini-3.6-flash": {
+      "alias": "gemini-3.8-flash"
+    },
+    "gemini-3.5-flash": {
+      "alias": "gemini-3.8-flash"
+    },
+    "gemini-3-flash": {
+      "alias": "gemini-3.8-flash"
+    },
+    "gemini-flash-worker-agy": {
+      "alias": "gemini-3.8-flash"
+    },
+    "gemini-3.5-flash-lite": {
+      "input": 0.3,
+      "cachedInput": 0.03,
+      "output": 2.5
+    },
+    "gemini-3.1-flash-lite": {
+      "alias": "gemini-3.5-flash-lite"
+    },
+    "gemini-3.1-pro": {
+      "input": 2.0,
+      "cachedInput": 0.2,
+      "output": 12.0,
+      "longContextThreshold": 200000,
+      "longContext": {
+        "input": 4.0,
+        "cachedInput": 0.4,
+        "output": 18.0
+      }
+    },
+    "gemini-3-pro": {
+      "alias": "gemini-3.1-pro"
+    },
+    "gemini-2.5-pro": {
+      "input": 1.25,
+      "cachedInput": 0.125,
+      "output": 10.0,
+      "longContextThreshold": 200000,
+      "longContext": {
+        "input": 2.5,
+        "cachedInput": 0.25,
+        "output": 15.0
+      }
+    },
+    "gemini-2.5-flash": {
+      "input": 0.3,
+      "cachedInput": 0.03,
+      "output": 2.5
+    },
+    "gemini-2.5-flash-lite": {
+      "input": 0.1,
+      "cachedInput": 0.01,
+      "output": 0.4
+    },
+    "claude-opus-5-5": {
+      "input": 15.0,
+      "cachedInput": 1.5,
+      "output": 75.0
+    },
+    "claude-opus-5": {
+      "alias": "claude-opus-5-5"
+    },
+    "claude-sonnet-5-5": {
+      "input": 3.0,
+      "cachedInput": 0.3,
+      "output": 15.0
+    },
+    "claude-sonnet-5": {
+      "alias": "claude-sonnet-5-5"
+    },
+    "claude-opus-4-6": {
+      "input": 15.0,
+      "cachedInput": 1.5,
+      "output": 75.0
+    },
+    "claude-opus-4-5": {
+      "alias": "claude-opus-4-6"
+    },
+    "claude-opus-4": {
+      "alias": "claude-opus-4-6"
+    },
+    "claude-sonnet-4-6": {
+      "input": 3.0,
+      "cachedInput": 0.3,
+      "output": 15.0
+    },
+    "claude-sonnet-4-5": {
+      "alias": "claude-sonnet-4-6"
+    },
+    "claude-sonnet-4": {
+      "alias": "claude-sonnet-4-6"
+    },
+    "claude-haiku-4-5": {
+      "input": 0.8,
+      "cachedInput": 0.08,
+      "output": 4.0
+    }
+  }
+}

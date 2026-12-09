@@ -1,0 +1,483 @@
+#!/usr/bin/env node
+/**
+ * AGY Context TUI — Native Terminal UI & CLI for Antigravity Context Inspection.
+ *
+ * Zero-dependency Node.js CLI providing full feature parity with the GUI
+ * Context sidecar panel:
+ * - Interactive live-updating dashboard (bar & 10x10 grid views, live quota,
+ *   4 KPI cards, guidance + history, 12-category breakdown, all 10 drill-down
+ *   sections, conversation switcher)
+ * - Snapshot (`--once`, `--compact`, `--all`), `--json`, `--list`, and
+ *   `agy` CLI `--statusline` modes
+ */
+
+import { pathToFileURL } from 'node:url';
+import {
+  closeCostStore,
+  listConversationsFiltered,
+  loadContextSnapshot,
+} from './engine/metrics.mjs';
+import {
+  createStyler,
+  renderCompactLines,
+  renderConversationPicker,
+  renderFullLines,
+  renderStatusLine,
+  truncateVisible,
+} from './engine/render.mjs';
+
+const VERSION = '1.3.0';
+const ALL_SECTION_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
+
+function printHelp() {
+  console.log(`AGY Context TUI (v${VERSION})
+
+Usage:
+  context-tui [options]
+
+Modes:
+  (default in TTY)    Launch interactive live-updating TUI dashboard
+  --watch             Force interactive TUI mode
+  --once              Print snapshot once and exit (default when non-TTY)
+  --compact           Print concise summary card (great for /context-tui in chat)
+  --json              Output full structured JSON snapshot
+  --statusline        Output 1-line status bar for agy CLI settings.json statusLine
+  --list              List recent Antigravity CLI & App conversations
+
+Options:
+  --conv <id>         Inspect a specific conversation UUID
+  --source <src>      Filter source: all | cli | app (default: all)
+  --view <mode>       Initial visualization: bar | grid (default: bar)
+  --period <p>        Cost period: session | 30d | all (default: session)
+  --all               Expand all 10 drill-down sections in snapshot mode
+  --expand            Expand inline sub-rows (agentResponses & toolCalls)
+  --history           Show guidance history in snapshot mode
+  --workspace <path>  Include workspace path for rules/skills discovery (repeatable)
+  --no-quota          Skip live \`agy usage --json\` call (faster snapshot)
+  --no-color          Disable ANSI colors
+  -v, --version       Show version
+  -h, --help          Show this help
+
+Interactive Keys:
+  v        Toggle Bar / 10x10 Grid view       p        Cycle period (Conv / 30d / All)
+  e        Expand/collapse sub-rows           h        Toggle Guidance History
+  1-9, 0   Toggle drill-down section          a        Expand/collapse all sections
+  ↑/↓ j/k  Scroll up/down                     PgUp/Dn  Page scroll
+  c        Switch conversation                r        Force refresh (+ live quota)
+  q        Quit`);
+}
+
+function parseArgs(argv) {
+  const opts = {
+    mode: '', // 'watch' | 'once' | 'compact' | 'json' | 'statusline' | 'list'
+    conv: '',
+    source: 'all',
+    view: 'bar',
+    period: 'session',
+    allSections: false,
+    expandInline: false,
+    showHistory: false,
+    workspaces: [],
+    noQuota: false,
+    color: !process.env.NO_COLOR && process.env.TERM !== 'dumb',
+    help: false,
+    version: false,
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') opts.help = true;
+    else if (arg === '-v' || arg === '--version') opts.version = true;
+    else if (arg === '--watch') opts.mode = 'watch';
+    else if (arg === '--once') opts.mode = 'once';
+    else if (arg === '--compact') opts.mode = 'compact';
+    else if (arg === '--json') opts.mode = 'json';
+    else if (arg === '--statusline') opts.mode = 'statusline';
+    else if (arg === '--list') opts.mode = 'list';
+    else if (arg === '--all') opts.allSections = true;
+    else if (arg === '--expand') opts.expandInline = true;
+    else if (arg === '--history') opts.showHistory = true;
+    else if (arg === '--no-quota') opts.noQuota = true;
+    else if (arg === '--no-color') opts.color = false;
+    else if (arg === '--conv' && argv[i + 1]) opts.conv = argv[++i];
+    else if (arg === '--source' && argv[i + 1]) opts.source = argv[++i].toLowerCase();
+    else if (arg === '--view' && argv[i + 1]) opts.view = argv[++i].toLowerCase();
+    else if (arg === '--period' && argv[i + 1]) opts.period = argv[++i].toLowerCase();
+    else if (arg === '--workspace' && argv[i + 1]) opts.workspaces.push(argv[++i]);
+  }
+
+  if (!opts.mode) {
+    opts.mode = process.stdout.isTTY && process.stdin.isTTY ? 'watch' : 'once';
+  }
+  return opts;
+}
+
+function toWorkspaceUris(paths) {
+  const out = [];
+  const raw = paths.length > 0 ? paths : [process.cwd()];
+  for (const p of raw) {
+    if (!p) continue;
+    if (p.startsWith('file://')) out.push(p);
+    else {
+      try {
+        out.push(pathToFileURL(p).href);
+      } catch {}
+    }
+  }
+  return out;
+}
+
+async function readStdinJsonQuick(timeoutMs = 80) {
+  if (process.stdin.isTTY) return null;
+  return new Promise((resolve) => {
+    let buf = '';
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      process.stdin.pause();
+      try {
+        resolve(buf.trim() ? JSON.parse(buf.trim()) : null);
+      } catch {
+        resolve(null);
+      }
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    process.stdin.setEncoding('utf-8');
+    process.stdin.on('data', (chunk) => {
+      buf += chunk;
+    });
+    process.stdin.on('end', finish);
+    process.stdin.on('error', finish);
+    process.stdin.resume();
+  });
+}
+
+async function runList(opts) {
+  const S = createStyler(opts.color);
+  const convs = listConversationsFiltered({ source: opts.source, limit: 25 });
+  if (convs.length === 0) {
+    console.log('No Antigravity conversations found.');
+    return;
+  }
+  console.log(S.bold(`Recent conversations (${convs.length}):`));
+  for (const c of convs) {
+    const badge = c.source === 'cli' ? S.cyan('[CLI]') : S.magenta('[APP]');
+    const time = new Date(c.mtime).toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    console.log(`  ${badge} ${c.id}  ${S.gray(`${(c.size / 1024).toFixed(1)} KB · ${time}`)}`);
+  }
+}
+
+async function runStatusLine(opts) {
+  const stdinData = await readStdinJsonQuick(80);
+  const convId =
+    opts.conv ||
+    stdinData?.conversation_id ||
+    stdinData?.conversationId ||
+    stdinData?.session_id ||
+    '';
+  const workspaces = stdinData?.cwd ? [stdinData.cwd] : opts.workspaces;
+  const snap = await loadContextSnapshot({
+    conversationId: convId,
+    source: opts.source === 'all' ? 'cli' : opts.source,
+    workspaceUris: toWorkspaceUris(workspaces),
+    includeLiveQuota: !opts.noQuota,
+    syncHistory: false,
+  });
+  process.stdout.write(`${renderStatusLine(snap, { color: opts.color })}\n`);
+}
+
+async function runSnapshot(opts) {
+  const snap = await loadContextSnapshot({
+    conversationId: opts.conv,
+    source: opts.source,
+    workspaceUris: toWorkspaceUris(opts.workspaces),
+    includeLiveQuota: !opts.noQuota,
+    syncHistory: true,
+  });
+
+  if (opts.mode === 'json') {
+    console.log(JSON.stringify(snap, null, 2));
+    return;
+  }
+
+  const cols = process.stdout.columns || 84;
+  if (opts.mode === 'compact') {
+    const lines = renderCompactLines(snap, { width: cols, color: opts.color });
+    console.log(lines.join('\n'));
+    return;
+  }
+
+  const openSections = opts.allSections ? new Set(ALL_SECTION_KEYS) : new Set(['1', '2']);
+  const lines = renderFullLines(snap, {
+    width: cols,
+    color: opts.color,
+    viewMode: opts.view,
+    costRange: opts.period,
+    expandInline: opts.expandInline,
+    showHistory: opts.showHistory,
+    openSections,
+  });
+  console.log(lines.join('\n'));
+}
+
+async function runInteractive(opts) {
+  const S = createStyler(opts.color);
+  const state = {
+    conv: opts.conv,
+    source: opts.source,
+    viewMode: opts.view === 'grid' ? 'grid' : 'bar',
+    costRange: ['session', '30d', 'all'].includes(opts.period) ? opts.period : 'session',
+    expandInline: opts.expandInline,
+    showHistory: opts.showHistory,
+    openSections: opts.allSections ? new Set(ALL_SECTION_KEYS) : new Set(['1']),
+    scrollOffset: 0,
+    pickerOpen: false,
+    pickerList: [],
+    pickerIdx: 0,
+    snap: null,
+    statusMsg: '',
+    refreshing: false,
+  };
+
+  let pollTimer = null;
+  let cleanedUp = false;
+
+  const enterAltScreen = () => {
+    process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H');
+  };
+
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    clearInterval(pollTimer);
+    try {
+      if (process.stdin.isTTY) process.stdin.setRawMode(false);
+    } catch {}
+    process.stdin.pause();
+    process.stdout.write('\x1b[?25h\x1b[?1049l');
+    closeCostStore();
+  };
+
+  const draw = () => {
+    const cols = Math.max(52, process.stdout.columns || 84);
+    const rows = Math.max(16, process.stdout.rows || 30);
+    const bodyHeight = Math.max(4, rows - 2);
+
+    let contentLines;
+    if (state.pickerOpen) {
+      contentLines = renderConversationPicker(
+        state.pickerList,
+        state.pickerIdx,
+        state.snap?.conversationId || state.conv,
+        cols,
+        S
+      );
+    } else {
+      contentLines = renderFullLines(state.snap, {
+        width: cols,
+        color: opts.color,
+        viewMode: state.viewMode,
+        costRange: state.costRange,
+        expandInline: state.expandInline,
+        showHistory: state.showHistory,
+        openSections: state.openSections,
+      });
+    }
+
+    const maxScroll = Math.max(0, contentLines.length - bodyHeight);
+    if (state.scrollOffset > maxScroll) state.scrollOffset = maxScroll;
+    if (state.scrollOffset < 0) state.scrollOffset = 0;
+
+    const visible = contentLines.slice(state.scrollOffset, state.scrollOffset + bodyHeight);
+    while (visible.length < bodyHeight) visible.push('');
+
+    const scrollInfo =
+      maxScroll > 0
+        ? ` ${state.scrollOffset + 1}-${Math.min(contentLines.length, state.scrollOffset + bodyHeight)}/${contentLines.length}`
+        : '';
+    const footerHelp = state.pickerOpen
+      ? ' ↑/↓ Select · Enter Open · Esc Cancel '
+      : ` [v] View · [p] Period · [e] Expand · [h] Hist · [1-9,0/a] Sec · [c] Conv · [r] Refresh · [q] Quit${scrollInfo}${state.statusMsg ? ` · ${state.statusMsg}` : ''} `;
+    const footer = S.inverse(truncateVisible(footerHelp.padEnd(cols, ' '), cols));
+
+    const frame = `\x1b[H${visible.map((l) => `${l}\x1b[K`).join('\n')}\n\x1b[K\n${footer}\x1b[K`;
+    process.stdout.write(frame);
+  };
+
+  const refresh = async (forceQuota = false) => {
+    if (state.refreshing) return;
+    state.refreshing = true;
+    try {
+      state.snap = await loadContextSnapshot({
+        conversationId: state.conv,
+        source: state.source,
+        workspaceUris: toWorkspaceUris(opts.workspaces),
+        includeLiveQuota: !opts.noQuota,
+        forceLiveQuota: forceQuota,
+        syncHistory: true,
+      });
+      state.statusMsg = '';
+    } catch (err) {
+      state.statusMsg = `err: ${err?.message || 'load failed'}`;
+    } finally {
+      state.refreshing = false;
+      draw();
+    }
+  };
+
+  enterAltScreen();
+  if (process.stdin.isTTY) {
+    process.stdin.setRawMode(true);
+  }
+  process.stdin.setEncoding('utf-8');
+  process.stdin.resume();
+
+  process.on('SIGINT', () => {
+    cleanup();
+    process.exit(0);
+  });
+  process.on('SIGTERM', () => {
+    cleanup();
+    process.exit(0);
+  });
+  process.stdout.on('resize', draw);
+
+  process.stdin.on('data', async (key) => {
+    // Ctrl+C
+    if (key === '\x03') {
+      cleanup();
+      process.exit(0);
+    }
+
+    if (state.pickerOpen) {
+      if (key === '\x1b' || key === 'q') {
+        state.pickerOpen = false;
+        draw();
+      } else if (key === '\x1b[A' || key === 'k') {
+        state.pickerIdx = Math.max(0, state.pickerIdx - 1);
+        draw();
+      } else if (key === '\x1b[B' || key === 'j') {
+        state.pickerIdx = Math.min(Math.max(0, state.pickerList.length - 1), state.pickerIdx + 1);
+        draw();
+      } else if (key === '\r' || key === '\n') {
+        const chosen = state.pickerList[state.pickerIdx];
+        state.pickerOpen = false;
+        if (chosen) {
+          state.conv = chosen.id;
+          state.scrollOffset = 0;
+          state.statusMsg = 'loading…';
+          draw();
+          await refresh(false);
+        } else {
+          draw();
+        }
+      }
+      return;
+    }
+
+    if (key === 'q') {
+      cleanup();
+      process.exit(0);
+    } else if (key === 'v') {
+      state.viewMode = state.viewMode === 'bar' ? 'grid' : 'bar';
+      draw();
+    } else if (key === 'p') {
+      const order = ['session', '30d', 'all'];
+      state.costRange = order[(order.indexOf(state.costRange) + 1) % order.length];
+      state.openSections.add('2');
+      draw();
+    } else if (key === 'e') {
+      state.expandInline = !state.expandInline;
+      draw();
+    } else if (key === 'h') {
+      state.showHistory = !state.showHistory;
+      draw();
+    } else if (key === 'a') {
+      if (state.openSections.size >= ALL_SECTION_KEYS.length) {
+        state.openSections.clear();
+      } else {
+        for (const k of ALL_SECTION_KEYS) state.openSections.add(k);
+      }
+      draw();
+    } else if (ALL_SECTION_KEYS.includes(key)) {
+      if (state.openSections.has(key)) state.openSections.delete(key);
+      else state.openSections.add(key);
+      draw();
+    } else if (key === '\x1b[A' || key === 'k') {
+      state.scrollOffset = Math.max(0, state.scrollOffset - 1);
+      draw();
+    } else if (key === '\x1b[B' || key === 'j') {
+      state.scrollOffset += 1;
+      draw();
+    } else if (key === '\x1b[5~') {
+      // PgUp
+      state.scrollOffset = Math.max(0, state.scrollOffset - 10);
+      draw();
+    } else if (key === '\x1b[6~') {
+      // PgDn
+      state.scrollOffset += 10;
+      draw();
+    } else if (key === 'g') {
+      state.scrollOffset = 0;
+      draw();
+    } else if (key === 'G') {
+      state.scrollOffset = 9999;
+      draw();
+    } else if (key === 'c') {
+      state.pickerList = listConversationsFiltered({ source: state.source, limit: 20 });
+      const activeIdx = state.pickerList.findIndex((c) => c.id === state.snap?.conversationId);
+      state.pickerIdx = activeIdx >= 0 ? activeIdx : 0;
+      state.pickerOpen = true;
+      draw();
+    } else if (key === 'r') {
+      state.statusMsg = 'refreshing…';
+      draw();
+      await refresh(true);
+    }
+  });
+
+  await refresh(false);
+  pollTimer = setInterval(() => {
+    if (!state.pickerOpen) refresh(false);
+  }, 1500);
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) {
+    printHelp();
+    return;
+  }
+  if (opts.version) {
+    console.log(VERSION);
+    return;
+  }
+
+  try {
+    if (opts.mode === 'list') {
+      await runList(opts);
+    } else if (opts.mode === 'statusline') {
+      await runStatusLine(opts);
+    } else if (opts.mode === 'watch') {
+      await runInteractive(opts);
+      return; // interactive loop owns lifecycle
+    } else {
+      await runSnapshot(opts);
+    }
+  } finally {
+    if (opts.mode !== 'watch') closeCostStore();
+  }
+}
+
+main().catch((err) => {
+  console.error(`context-tui error: ${err?.message || err}`);
+  closeCostStore();
+  process.exit(1);
+});
