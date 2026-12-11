@@ -296,7 +296,7 @@ button { cursor: pointer; }
 .qb-fill.tone-warn { background: var(--tone-warn); }
 .qb-fill.tone-bad { background: var(--tone-bad); }
 .qb-row-2 {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--cx-fg-muted);
   white-space: nowrap;
   overflow: hidden;

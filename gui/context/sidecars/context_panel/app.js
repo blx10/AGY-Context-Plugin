@@ -107,12 +107,9 @@
     const ms = Date.parse(iso) - Date.now();
     if (!Number.isFinite(ms) || ms <= 0) return 'soon';
     const totalMin = Math.round(ms / 60000);
-    const days = Math.floor(totalMin / 1440);
-    const hours = Math.floor((totalMin % 1440) / 60);
-    const mins = totalMin % 60;
-    if (days > 0) return `${days}d ${hours}h`;
-    if (hours > 0) return `${hours}h ${mins}m`;
-    return `${mins}m`;
+    if (totalMin >= 1410) return `${Math.round(totalMin / 1440)}d`;
+    if (totalMin >= 60) return `${Math.round(totalMin / 60)}h`;
+    return `${totalMin}m`;
   }
 
   function setMainTab(tab) {
@@ -577,7 +574,7 @@
             <div class="qb-track"><div class="qb-fill tone-${t5}" style="width:${p5 ?? 0}%"></div></div>
             <div class="qb-track"><div class="qb-fill tone-${tW}" style="width:${pW ?? 0}%"></div></div>
           </div>
-          <div class="qb-row-2 mono">↻ 5h: ${esc(r5)} · wk: ${esc(rW)}</div>
+          <div class="qb-row-2 mono">↻ 5h ${esc(r5)} · wk ${esc(rW)}</div>
         </div>
       `;
     }).join('');
