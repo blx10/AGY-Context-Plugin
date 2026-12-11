@@ -9,7 +9,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   ID_RE,
@@ -21,6 +21,7 @@ import {
 } from './analyzer.mjs';
 import { CostStore } from './cost_store.mjs';
 import { loadPricingConfig } from './pricing.mjs';
+import { createUpdater } from './updater.mjs';
 
 const { SidecarApp, Response } = await import('sidecar_sdk').catch(() =>
   import(
@@ -61,6 +62,12 @@ function parseWorkspaceUris(raw) {
 
 const app = new SidecarApp();
 const costStore = new CostStore();
+const PLUGIN_ROOT = resolve(__dirname, '..', '..');
+const AUTO_UPDATE_ENV_DISABLED = process.env.AGY_CONTEXT_NO_AUTO_UPDATE === '1';
+const updater = createUpdater({
+  pluginRoot: PLUGIN_ROOT,
+  subpath: 'gui/context',
+});
 const SYNC_INTERVAL_MS = 30_000;
 const LIVE_QUOTA_TTL_MS = 60_000;
 let lastHistorySyncAt = 0;
@@ -249,6 +256,7 @@ function scheduleHistorySync() {
 }
 
 scheduleHistorySync();
+updater.checkAndAutoUpdate({ autoUpdate: !AUTO_UPDATE_ENV_DISABLED }).catch(() => {});
 
 app.page('/', () => new Response(readFileSync(join(__dirname, 'index.html'), 'utf-8'), {
   contentType: 'text/html; charset=utf-8',
@@ -302,6 +310,7 @@ app.api(
       } catch {}
     }
     scheduleHistorySync();
+updater.checkAndAutoUpdate({ autoUpdate: !AUTO_UPDATE_ENV_DISABLED }).catch(() => {});
     if (!liveQuotaCache.data || Date.now() - liveQuotaCache.fetchedAtMs >= LIVE_QUOTA_TTL_MS) {
       fetchLiveQuota(false);
     }
@@ -362,6 +371,42 @@ app.api(
     const liveQuota = await fetchLiveQuota(force);
     const quotaCalibration = computeQuotaCalibration(liveQuota);
     return { ok: Boolean(liveQuota), liveQuota, quotaCalibration, error: liveQuota ? null : liveQuotaCache.error };
+  },
+  'GET'
+);
+
+app.api('/api/update/status', () => updater.getState(), 'GET');
+
+app.api(
+  '/api/update/check',
+  async (data) => {
+    const force = data.force === '1' || data.force === 'true';
+    const autoParam = data.auto !== '0' && data.auto !== 'false';
+    const autoUpdate = !AUTO_UPDATE_ENV_DISABLED && autoParam;
+    return updater.checkAndAutoUpdate({ autoUpdate, force });
+  },
+  'GET'
+);
+
+app.api(
+  '/api/update/apply',
+  async (data) => {
+    const force = data.force === '1' || data.force === 'true';
+    return updater.applyUpdate({ force });
+  },
+  'GET'
+);
+
+app.api(
+  '/api/update/restart',
+  () => {
+    setTimeout(() => {
+      try {
+        costStore.close();
+      } catch {}
+      process.exit(0);
+    }, 150);
+    return { ok: true, restarting: true };
   },
   'GET'
 );

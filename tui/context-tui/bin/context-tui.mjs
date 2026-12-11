@@ -11,8 +11,10 @@
  *   `agy` CLI `--statusline` modes
  */
 
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openRightPane } from './engine/pane.mjs';
+import { createUpdater, readLocalVersion } from './engine/updater.mjs';
 import {
   closeCostStore,
   listConversationsFiltered,
@@ -27,7 +29,13 @@ import {
   truncateVisible,
 } from './engine/render.mjs';
 
-const VERSION = '1.3.0';
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = resolve(__dirname, '..');
+const VERSION = readLocalVersion(PLUGIN_ROOT);
+const updater = createUpdater({
+  pluginRoot: PLUGIN_ROOT,
+  subpath: 'tui/context-tui',
+});
 const ALL_SECTION_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
 
 function printHelp() {
@@ -46,6 +54,8 @@ Modes:
   --statusline        Output 2-line live status bar for agy CLI settings.json statusLine
   --single-line       Compact 1-line output for --statusline
   --list              List recent Antigravity CLI & App conversations
+  --check-update      Check GitHub for a newer version of Context TUI
+  --update            Download and install the latest version from GitHub
 
 Options:
   --conv <id>         Inspect a specific conversation UUID
@@ -57,6 +67,7 @@ Options:
   --history           Show guidance history in snapshot mode
   --workspace <path>  Include workspace path for rules/skills discovery (repeatable)
   --no-quota          Skip live \`agy usage --json\` call (faster snapshot)
+  --no-auto-update    Skip automatic GitHub version check/update on load
   --no-color          Disable ANSI colors
   -v, --version       Show version
   -h, --help          Show this help
@@ -67,7 +78,7 @@ Interactive Keys:
   1-9, 0   Toggle drill-down section          a        Expand/collapse all sections
   ↑/↓ j/k  Scroll up/down                     PgUp/Dn  Page scroll
   c        Switch conversation                r        Force refresh (+ live quota)
-  q        Quit`);
+  u        Check & install GitHub update      q        Quit`);
 }
 
 function parseArgs(argv) {
@@ -82,6 +93,7 @@ function parseArgs(argv) {
     showHistory: false,
     workspaces: [],
     noQuota: false,
+    noAutoUpdate: process.env.AGY_CONTEXT_NO_AUTO_UPDATE === '1',
     singleLine: false,
     color: !process.env.NO_COLOR && process.env.TERM !== 'dumb',
     help: false,
@@ -99,10 +111,13 @@ function parseArgs(argv) {
     else if (arg === '--json') opts.mode = 'json';
     else if (arg === '--statusline') opts.mode = 'statusline';
     else if (arg === '--list') opts.mode = 'list';
+    else if (arg === '--check-update') opts.mode = 'check-update';
+    else if (arg === '--update') opts.mode = 'update';
     else if (arg === '--all') opts.allSections = true;
     else if (arg === '--expand') opts.expandInline = true;
     else if (arg === '--history') opts.showHistory = true;
     else if (arg === '--no-quota') opts.noQuota = true;
+    else if (arg === '--no-auto-update') opts.noAutoUpdate = true;
     else if (arg === '--single-line') opts.singleLine = true;
     else if (arg === '--no-color') opts.color = false;
     else if (arg === '--conv' && argv[i + 1]) opts.conv = argv[++i];
@@ -201,38 +216,92 @@ async function runStatusLine(opts) {
   );
 }
 
+async function runUpdateCommand(opts, apply) {
+  const S = createStyler(opts.color);
+  const check = await updater.checkForUpdate({ force: true });
+  if (check.status === 'error') {
+    console.error(S.red(`Update check failed: ${check.error}`));
+    process.exitCode = 1;
+    return;
+  }
+  if (!check.hasUpdate) {
+    console.log(S.green(`AGY Context TUI is up to date (v${check.currentVersion}).`));
+    return;
+  }
+  if (!apply) {
+    const hint = check.isGitWorkspace ? 'run `git pull`' : 'run with `--update`';
+    console.log(
+      S.yellow(`Update available: v${check.currentVersion} → v${check.latestVersion} (${hint})`)
+    );
+    return;
+  }
+  if (check.isGitWorkspace) {
+    console.log(
+      S.yellow(
+        `Update available: v${check.currentVersion} → v${check.latestVersion}. Running inside a git workspace — run \`git pull\` to update.`
+      )
+    );
+    return;
+  }
+  console.log(S.cyan(`Updating AGY Context TUI v${check.currentVersion} → v${check.latestVersion}…`));
+  const res = await updater.applyUpdate();
+  if (res.ok && res.updated) {
+    console.log(S.green(`Updated AGY Context TUI to v${res.newVersion}.`));
+  } else {
+    console.error(S.red(`Update failed: ${res.error || 'unknown error'}`));
+    process.exitCode = 1;
+  }
+}
+
 async function runSnapshot(opts) {
-  const snap = await loadContextSnapshot({
-    conversationId: opts.conv,
-    source: opts.source,
-    workspaceUris: toWorkspaceUris(opts.workspaces),
-    includeLiveQuota: !opts.noQuota,
-    syncHistory: true,
-  });
+  const updatePromise =
+    opts.mode !== 'json' && !opts.noAutoUpdate
+      ? updater.checkAndAutoUpdate({ autoUpdate: true }).catch(() => null)
+      : Promise.resolve(null);
+
+  const [snap, upd] = await Promise.all([
+    loadContextSnapshot({
+      conversationId: opts.conv,
+      source: opts.source,
+      workspaceUris: toWorkspaceUris(opts.workspaces),
+      includeLiveQuota: !opts.noQuota,
+      syncHistory: true,
+    }),
+    updatePromise,
+  ]);
 
   if (opts.mode === 'json') {
     console.log(JSON.stringify(snap, null, 2));
     return;
   }
 
+  const S = createStyler(opts.color);
   const cols = process.stdout.columns || 84;
   if (opts.mode === 'compact') {
     const lines = renderCompactLines(snap, { width: cols, color: opts.color });
     console.log(lines.join('\n'));
-    return;
+  } else {
+    const openSections = opts.allSections ? new Set(ALL_SECTION_KEYS) : new Set(['1', '2']);
+    const lines = renderFullLines(snap, {
+      width: cols,
+      color: opts.color,
+      viewMode: opts.view,
+      costRange: opts.period,
+      expandInline: opts.expandInline,
+      showHistory: opts.showHistory,
+      openSections,
+    });
+    console.log(lines.join('\n'));
   }
 
-  const openSections = opts.allSections ? new Set(ALL_SECTION_KEYS) : new Set(['1', '2']);
-  const lines = renderFullLines(snap, {
-    width: cols,
-    color: opts.color,
-    viewMode: opts.view,
-    costRange: opts.period,
-    expandInline: opts.expandInline,
-    showHistory: opts.showHistory,
-    openSections,
-  });
-  console.log(lines.join('\n'));
+  if (upd?.status === 'updated') {
+    console.log(S.green(`\n✓ Auto-updated Context TUI to v${upd.currentVersion} (active on next run).`));
+  } else if (upd?.hasUpdate) {
+    const hint = upd.isGitWorkspace ? 'git pull' : '--update';
+    console.log(
+      S.yellow(`\n↑ Update available: v${upd.currentVersion} → v${upd.latestVersion} (${hint})`)
+    );
+  }
 }
 
 async function runInteractive(opts) {
@@ -251,6 +320,7 @@ async function runInteractive(opts) {
     pickerIdx: 0,
     snap: null,
     statusMsg: '',
+    updateNotice: '',
     refreshing: false,
   };
 
@@ -310,9 +380,10 @@ async function runInteractive(opts) {
       maxScroll > 0
         ? ` ${state.scrollOffset + 1}-${Math.min(contentLines.length, state.scrollOffset + bodyHeight)}/${contentLines.length}`
         : '';
+    const notice = state.statusMsg || state.updateNotice;
     const footerHelp = state.pickerOpen
       ? ' ↑/↓ Select · Enter Open · Esc Cancel '
-      : ` [v] View · [p] Period · [e] Expand · [h] Hist · [1-9,0/a] Sec · [c] Conv · [r] Refresh · [q] Quit${scrollInfo}${state.statusMsg ? ` · ${state.statusMsg}` : ''} `;
+      : ` [v] View · [p] Period · [e] Expand · [h] Hist · [1-9,0/a] Sec · [c] Conv · [r] Refresh · [u] Update · [q] Quit${scrollInfo}${notice ? ` · ${notice}` : ''} `;
     const footer = S.inverse(truncateVisible(footerHelp.padEnd(cols, ' '), cols));
 
     const frame = `\x1b[H${visible.map((l) => `${l}\x1b[K`).join('\n')}\n\x1b[K\n${footer}\x1b[K`;
@@ -448,10 +519,45 @@ async function runInteractive(opts) {
       state.statusMsg = 'refreshing…';
       draw();
       await refresh(true);
+    } else if (key === 'u') {
+      state.statusMsg = 'checking GitHub…';
+      draw();
+      const res = await updater.checkAndAutoUpdate({ autoUpdate: true, force: true }).catch((e) => ({
+        status: 'error',
+        error: e?.message || 'failed',
+      }));
+      state.statusMsg = '';
+      if (res?.status === 'updated') {
+        state.updateNotice = `updated to v${res.currentVersion} (restart to apply)`;
+      } else if (res?.hasUpdate && res?.isGitWorkspace) {
+        state.updateNotice = `v${res.latestVersion} available (git pull)`;
+      } else if (res?.status === 'up-to-date') {
+        state.updateNotice = `up to date (v${res.currentVersion})`;
+      } else if (res?.status === 'error') {
+        state.updateNotice = `update err: ${res.error}`;
+      }
+      draw();
     }
   });
 
   await refresh(false);
+  if (!opts.noAutoUpdate) {
+    updater
+      .checkAndAutoUpdate({ autoUpdate: true })
+      .then((res) => {
+        if (cleanedUp) return;
+        if (res?.status === 'updated') {
+          state.updateNotice = `auto-updated to v${res.currentVersion} (restart to apply)`;
+          draw();
+        } else if (res?.hasUpdate) {
+          state.updateNotice = res.isGitWorkspace
+            ? `v${res.latestVersion} available (git pull)`
+            : `v${res.latestVersion} available ([u] update)`;
+          draw();
+        }
+      })
+      .catch(() => {});
+  }
   pollTimer = setInterval(() => {
     if (!state.pickerOpen) refresh(false);
   }, 1500);
@@ -479,6 +585,10 @@ async function main() {
         process.exitCode = 1;
       }
       return;
+    } else if (opts.mode === 'check-update') {
+      await runUpdateCommand(opts, false);
+    } else if (opts.mode === 'update') {
+      await runUpdateCommand(opts, true);
     } else if (opts.mode === 'list') {
       await runList(opts);
     } else if (opts.mode === 'statusline') {

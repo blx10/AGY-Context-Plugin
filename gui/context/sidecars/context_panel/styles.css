@@ -903,3 +903,57 @@ details.acc:not([open])::details-content { block-size: 0; }
 .empty-icon { color: var(--cx-fg-muted); }
 .empty-title { margin: 0; font-size: var(--t-val); font-weight: 600; }
 .empty-desc { margin: 0; font-size: var(--t-meta); color: var(--cx-fg-muted); }
+
+/* GitHub Auto-Update Banner */
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--cx-primary) 10%, var(--cx-surface));
+  border: 1px solid color-mix(in srgb, var(--cx-primary) 32%, var(--cx-border));
+  font-size: var(--t-meta);
+  color: var(--cx-fg);
+}
+.update-banner.is-good {
+  background: color-mix(in srgb, var(--tone-good) 11%, var(--cx-surface));
+  border-color: color-mix(in srgb, var(--tone-good) 35%, var(--cx-border));
+}
+.update-banner.is-warn {
+  background: color-mix(in srgb, var(--tone-warn) 11%, var(--cx-surface));
+  border-color: color-mix(in srgb, var(--tone-warn) 35%, var(--cx-border));
+}
+.upd-msg {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.upd-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.upd-btn {
+  border: 1px solid color-mix(in srgb, var(--cx-primary) 45%, var(--cx-border));
+  background: color-mix(in srgb, var(--cx-primary) 16%, transparent);
+  color: var(--cx-fg);
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.upd-btn:hover { background: color-mix(in srgb, var(--cx-primary) 26%, transparent); }
+.upd-btn:disabled { opacity: 0.6; cursor: default; }
+.upd-dismiss {
+  border: none;
+  background: transparent;
+  color: var(--cx-fg-muted);
+  padding: 0 4px;
+  font-size: 13px;
+  line-height: 1;
+}
+.upd-dismiss:hover { color: var(--cx-fg); }

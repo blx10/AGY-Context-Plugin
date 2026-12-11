@@ -22,7 +22,8 @@ Both plugins are self-contained, zero-dependency Node.js bundles and share the s
 - **Caveman savings**: Automatically estimates gross & net token/USD savings when Caveman mode is active.
 - **Helpful tips & history**: Actionable guidance when context or overhead spikes, with persistent per-conversation history.
 - **Full drill-downs**: Inspect Agent & model usage, Total cost, Caveman savings, Tool calls, MCP tools, Rules & memory, Skills, Agents & subagents, Artifacts, and Context growth sparkline.
-- **100% local**: Reads local Antigravity transcripts and databases on your machine — nothing is sent anywhere.
+- **Automatic GitHub updates**: Checks `blx10/AGY-Context-Plugin` on GitHub on every load and automatically downloads & installs newer versions in place (set `AGY_CONTEXT_NO_AUTO_UPDATE=1` or `--no-auto-update` to disable).
+- **100% local telemetry**: Reads local Antigravity transcripts and databases on your machine — no conversation data is ever sent anywhere (only `plugin.json` / release tarball is fetched from GitHub for updates).
 
 ## Install
 

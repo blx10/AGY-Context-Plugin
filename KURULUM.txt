@@ -1,6 +1,7 @@
-AGY Context Plugin (v1.3.0) - GUI & TUI Kurulum
+AGY Context Plugin (v1.4.0) - GUI & TUI Kurulum
 
 Gereksinim: Node.js kurulu olmalidir (node -v).
+Not: Her iki eklenti de her yuklenisinde GitHub'dan yeni versiyon kontrolu yapar ve otomatik guncellenir (devre disi birakmak icin AGY_CONTEXT_NO_AUTO_UPDATE=1).
 
 --- 1. GUI Plugini (Antigravity App) ---
 1. gui/context klasorunu plugins dizinine kopyalayin:

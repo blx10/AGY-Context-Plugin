@@ -1,6 +1,6 @@
 {
   "name": "agy-context-tui",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "type": "module",
   "description": "Terminal UI context usage, cache efficiency, cost, and live quota inspector for Antigravity CLI",
   "bin": {

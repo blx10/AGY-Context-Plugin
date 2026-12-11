@@ -52,6 +52,9 @@
     expandedInline: new Set(), // 'agent' | 'tools'
     hoverKey: null,
     timer: null,
+    updateState: null,
+    updateDismissed: false,
+    updateRestarting: false,
   };
 
   function getActivePlan(snap) {
@@ -1596,6 +1599,25 @@
       toggleAllAcc.textContent = expand ? 'Collapse all' : 'Expand all';
       return;
     }
+    const dismissUpd = e.target.closest('[data-dismiss-update]');
+    if (dismissUpd) {
+      e.stopPropagation();
+      state.updateDismissed = true;
+      renderUpdateBanner();
+      return;
+    }
+    const applyUpd = e.target.closest('[data-apply-update]');
+    if (applyUpd) {
+      e.stopPropagation();
+      applyPluginUpdate();
+      return;
+    }
+    const restartUpd = e.target.closest('[data-restart-panel]');
+    if (restartUpd) {
+      e.stopPropagation();
+      restartAfterUpdate();
+      return;
+    }
     const refreshLq = e.target.closest('[data-refresh-live-quota]');
     if (refreshLq) {
       e.stopPropagation();
@@ -1696,6 +1718,132 @@
     });
   }
 
+  // ---------- GitHub Auto-Update ----------
+  function sidecarFetch(url) {
+    const f = window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch;
+    return f(url);
+  }
+
+  function renderUpdateBanner() {
+    const el = $('update-banner');
+    if (!el) return;
+    const u = state.updateState;
+    if (!u || state.updateDismissed) {
+      el.classList.add('hidden');
+      return;
+    }
+
+    if (u.status === 'updating') {
+      el.className = 'update-banner';
+      el.innerHTML = `<span class="upd-msg">Updating plugin to <strong class="mono">v${esc(u.latestVersion || 'latest')}</strong>…</span>`;
+      return;
+    }
+
+    if (u.status === 'updated' && u.restartRequired) {
+      el.className = 'update-banner is-good';
+      const label = state.updateRestarting
+        ? `Updated to <strong class="mono">v${esc(u.currentVersion)}</strong> — reloading…`
+        : `Updated to <strong class="mono">v${esc(u.currentVersion)}</strong>`;
+      el.innerHTML = `
+        <span class="upd-msg">${label}</span>
+        <span class="upd-actions">
+          <button type="button" class="upd-btn" data-restart-panel${state.updateRestarting ? ' disabled' : ''}>Reload</button>
+          <button type="button" class="upd-dismiss" data-dismiss-update aria-label="Dismiss">&times;</button>
+        </span>`;
+      return;
+    }
+
+    if (u.status === 'available' && u.hasUpdate) {
+      el.className = 'update-banner';
+      const actionHtml = u.isGitWorkspace
+        ? `<span class="mono" style="opacity:0.75">git pull</span>`
+        : `<button type="button" class="upd-btn" data-apply-update>Update</button>`;
+      el.innerHTML = `
+        <span class="upd-msg">New version <strong class="mono">v${esc(u.latestVersion)}</strong> available <span class="mono" style="opacity:0.7">(v${esc(u.currentVersion)})</span></span>
+        <span class="upd-actions">
+          ${actionHtml}
+          <button type="button" class="upd-dismiss" data-dismiss-update aria-label="Dismiss">&times;</button>
+        </span>`;
+      return;
+    }
+
+    if (u.status === 'error' && u.showError) {
+      el.className = 'update-banner is-warn';
+      el.innerHTML = `
+        <span class="upd-msg">Update failed: ${esc(u.error || 'unknown error')}</span>
+        <span class="upd-actions">
+          <button type="button" class="upd-btn" data-apply-update>Retry</button>
+          <button type="button" class="upd-dismiss" data-dismiss-update aria-label="Dismiss">&times;</button>
+        </span>`;
+      return;
+    }
+
+    el.classList.add('hidden');
+  }
+
+  async function restartAfterUpdate() {
+    if (state.updateRestarting) return;
+    state.updateRestarting = true;
+    renderUpdateBanner();
+    try {
+      await sidecarFetch('/api/update/restart');
+    } catch {}
+    // Wait for Antigravity's restart_policy ("always") to bring the sidecar back
+    const started = Date.now();
+    const waitLoop = async () => {
+      await new Promise((r) => setTimeout(r, 600));
+      while (Date.now() - started < 15000) {
+        try {
+          const res = await sidecarFetch('/api/update/status');
+          if (res.ok) {
+            location.reload();
+            return;
+          }
+        } catch {}
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      location.reload();
+    };
+    waitLoop();
+  }
+
+  async function applyPluginUpdate() {
+    state.updateDismissed = false;
+    state.updateState = { ...(state.updateState || {}), status: 'updating', showError: true };
+    renderUpdateBanner();
+    try {
+      const res = await sidecarFetch('/api/update/apply');
+      const data = await res.json();
+      state.updateState = { ...data, showError: !data.ok };
+      renderUpdateBanner();
+      if (data?.status === 'updated' && data?.restartRequired) {
+        restartAfterUpdate();
+      }
+    } catch (err) {
+      state.updateState = {
+        ...(state.updateState || {}),
+        status: 'error',
+        error: String(err?.message || 'Network error'),
+        showError: true,
+      };
+      renderUpdateBanner();
+    }
+  }
+
+  async function checkForPluginUpdate() {
+    const autoPref = localStorage.getItem('context_panel_auto_update') !== '0';
+    try {
+      const res = await sidecarFetch(`/api/update/check?auto=${autoPref ? '1' : '0'}&force=1`);
+      if (!res.ok) return;
+      const data = await res.json();
+      state.updateState = { ...data, showError: false };
+      renderUpdateBanner();
+      if (data?.status === 'updated' && data?.restartRequired) {
+        restartAfterUpdate();
+      }
+    } catch {}
+  }
+
   // Initial boot
   (async () => {
     if (window.sidecar?.getWorkspaceUris) {
@@ -1705,5 +1853,6 @@
     }
     await poll(true);
     schedulePoll();
+    checkForPluginUpdate();
   })();
 })();
