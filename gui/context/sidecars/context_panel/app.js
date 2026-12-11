@@ -995,23 +995,28 @@
     if (heavy.length > 0) {
       rows.push(`<div class="group-head">Heaviest tool calls (${d.totalToolCalls || heavy.length} total)</div>`);
       for (const t of heavy) {
+        const label = t.label || t.toolName || 'tool';
         rows.push(`
           <div class="item-row clickable" data-target="sec-tools" role="button" tabindex="0">
-            <span class="item-main"><span class="item-name">${esc(t.name)}</span></span>
+            <span class="item-main">
+              <span class="item-name" title="${esc(label)}">${esc(label)}</span>
+              ${t.stepIndex != null ? `<span class="badge">s${t.stepIndex}</span>` : ''}
+            </span>
             <span class="item-right"><span class="item-tok mono">${fmtTok(t.tokens)}</span></span>
           </div>
         `);
       }
     }
 
-    const activeSkills = (d.skills || []).filter((s) => s.loaded || s.tokens > 0).slice(0, 5);
+    const activeSkills = (d.skills || []).filter((s) => s.loaded).slice(0, 5);
     if (activeSkills.length > 0) {
       rows.push(`<div class="group-head">Active skills (${activeSkills.length})</div>`);
       for (const s of activeSkills) {
+        const skTok = (s.indexTokens || 0) + (s.bodyTokens || 0);
         rows.push(`
           <div class="item-row clickable" data-target="sec-skills" role="button" tabindex="0">
             <span class="item-main"><span class="item-name">${esc(s.name)}</span></span>
-            <span class="item-right"><span class="item-tok mono">${fmtTok(s.tokens)}</span></span>
+            <span class="item-right"><span class="item-tok mono">${fmtTok(skTok)}</span></span>
           </div>
         `);
       }
