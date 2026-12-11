@@ -152,6 +152,86 @@ function fetchLiveQuota(force = false) {
 
 fetchLiveQuota(false);
 
+function computeQuotaCalibration(liveQuota) {
+  const defaultRes = {
+    detectedPlan: 'Pro',
+    weeklyBudgetUsd: 100,
+    fiveHourBudgetUsd: 20,
+    confidence: 'default',
+    sampleNote: 'Default Pro estimate ($100/wk)',
+  };
+  const groups = Array.isArray(liveQuota?.groups) ? liveQuota.groups : [];
+  if (groups.length === 0) return defaultRes;
+
+  const weeklySamples = [];
+  const fiveHourSamples = [];
+
+  for (const g of groups) {
+    const is3p = /claude|gpt|3p/i.test(g.name || '');
+    const kind = is3p ? '3p' : 'gemini';
+    for (const b of g.buckets || []) {
+      const rem = Number(b.remainingFraction);
+      if (!Number.isFinite(rem) || rem < 0 || rem >= 0.985 || !b.resetTime) continue;
+      const usedFrac = 1 - rem;
+      const resetMs = Date.parse(b.resetTime);
+      if (!Number.isFinite(resetMs)) continue;
+
+      if (b.window === 'weekly') {
+        const startMs = resetMs - 7 * 86400 * 1000;
+        const usd = costStore.getGroupCostSince(startMs, kind);
+        if (usd >= 0.1) {
+          const est100 = Math.min(2500, Math.max(10, usd / usedFrac));
+          weeklySamples.push({
+            est100,
+            weight: usedFrac * (kind === 'gemini' ? 1.5 : 1),
+            note: `${kind === 'gemini' ? 'Gemini' : 'Claude/GPT'} wk: $${usd.toFixed(2)} / ${(usedFrac * 100).toFixed(1)}%`,
+          });
+        }
+      } else if (b.window === '5h') {
+        const startMs = resetMs - 5 * 3600 * 1000;
+        const usd = costStore.getGroupCostSince(startMs, kind);
+        if (usd >= 0.05) {
+          const est100 = Math.min(500, Math.max(2, usd / usedFrac));
+          fiveHourSamples.push({
+            est100,
+            weight: usedFrac * (kind === 'gemini' ? 1.5 : 1),
+            note: `${kind === 'gemini' ? 'Gemini' : 'Claude/GPT'} 5h: $${usd.toFixed(2)} / ${(usedFrac * 100).toFixed(1)}%`,
+          });
+        }
+      }
+    }
+  }
+
+  let weeklyUsd = null;
+  let fiveHourUsd = null;
+  let sampleNote = defaultRes.sampleNote;
+
+  if (weeklySamples.length > 0) {
+    const wSum = weeklySamples.reduce((a, s) => a + s.weight, 0);
+    weeklyUsd = weeklySamples.reduce((a, s) => a + s.est100 * s.weight, 0) / wSum;
+    sampleNote = weeklySamples.map((s) => s.note).join(' · ');
+  }
+  if (fiveHourSamples.length > 0) {
+    const wSum = fiveHourSamples.reduce((a, s) => a + s.weight, 0);
+    fiveHourUsd = fiveHourSamples.reduce((a, s) => a + s.est100 * s.weight, 0) / wSum;
+    if (!weeklyUsd) {
+      weeklyUsd = fiveHourUsd * 5;
+      sampleNote = fiveHourSamples.map((s) => s.note).join(' · ');
+    }
+  }
+  if (!weeklyUsd) return defaultRes;
+  if (!fiveHourUsd) fiveHourUsd = weeklyUsd / 5;
+
+  const detectedPlan = weeklyUsd < 40 ? 'Free' : weeklyUsd <= 220 ? 'Pro' : 'Ultra';
+  return {
+    detectedPlan,
+    weeklyBudgetUsd: Number(weeklyUsd.toFixed(1)),
+    fiveHourBudgetUsd: Number(fiveHourUsd.toFixed(1)),
+    confidence: 'calibrated',
+    sampleNote,
+  };
+}
+
 function scheduleHistorySync() {
   const now = Date.now();
   if (historySyncInFlight || now - lastHistorySyncAt < SYNC_INTERVAL_MS) return;
@@ -226,6 +306,7 @@ app.api(
       fetchLiveQuota(false);
     }
     const liveQuota = liveQuotaCache.data;
+    const quotaCalibration = computeQuotaCalibration(liveQuota);
     const totalCost = costStore.getTotalUsageSummary(snap.cost?.currency || 'USD');
 
     const subSig = snap.details.spawnedSubagents
@@ -269,7 +350,7 @@ app.api(
       return { conversationId: conv, found: true, unchanged: true, etag };
     }
 
-    return { ...snap, totalCost, liveQuota, etag };
+    return { ...snap, totalCost, liveQuota, quotaCalibration, etag };
   },
   'GET'
 );
@@ -279,7 +360,8 @@ app.api(
   async (data) => {
     const force = data.refresh === '1' || data.refresh === 'true';
     const liveQuota = await fetchLiveQuota(force);
-    return { ok: Boolean(liveQuota), liveQuota, error: liveQuota ? null : liveQuotaCache.error };
+    const quotaCalibration = computeQuotaCalibration(liveQuota);
+    return { ok: Boolean(liveQuota), liveQuota, quotaCalibration, error: liveQuota ? null : liveQuotaCache.error };
   },
   'GET'
 );

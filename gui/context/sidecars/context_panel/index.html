@@ -3,59 +3,49 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>Context</title>
   <script src="/preload.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:ROND,opsz,slnt,wdth,wght@0..100,6..144,-10..0,92..100,100..1000&family=Google+Sans+Code:ital,wght@0,300..800;1,300..800&display=swap">
-  <link rel="stylesheet" href="/styles.css?v=1.13.0">
+  <link rel="stylesheet" href="/styles.css?v=2.0.0">
 </head>
 <body>
   <div id="loading" class="loading" aria-live="polite" aria-busy="true">
     <div class="skel-head">
-      <span class="skel" style="width: 28%; height: 14px"></span>
-      <span class="skel" style="width: 34%; height: 14px"></span>
+      <span class="skel" style="width: 36%; height: 18px"></span>
+      <span class="skel" style="width: 28%; height: 18px"></span>
     </div>
-    <span class="skel" style="width: 100%; height: 8px; border-radius: 999px"></span>
+    <span class="skel" style="width: 100%; height: 10px; border-radius: 4px"></span>
     <div class="skel-list">
-      <span class="skel" style="width: 100%; height: 18px"></span>
-      <span class="skel" style="width: 100%; height: 18px"></span>
-      <span class="skel" style="width: 100%; height: 18px"></span>
-      <span class="skel" style="width: 100%; height: 18px"></span>
-      <span class="skel" style="width: 78%; height: 18px"></span>
+      <span class="skel" style="width: 100%; height: 22px"></span>
+      <span class="skel" style="width: 100%; height: 22px"></span>
+      <span class="skel" style="width: 100%; height: 22px"></span>
+      <span class="skel" style="width: 78%; height: 22px"></span>
     </div>
   </div>
 
   <div id="panel" class="panel hidden" data-testid="context-panel">
     <main class="main">
-      <!-- Summary Hero -->
-      <section class="summary" aria-label="Context usage summary">
-        <div class="summary-top">
-          <span id="used-pct" class="used-pct num">0% used</span>
-          <div class="summary-controls">
-            <div id="ratio-group" class="ratio-group num">
+      <!-- 1. Top Two-Row Live Quota Strip + Clickable Auto-Detected Plan -->
+      <section id="live-quota-strip" class="live-quota-strip hidden" aria-label="Live Antigravity account quota"></section>
+
+      <!-- 2. Primary Context Instrument Gauge -->
+      <section class="gauge-block" aria-label="Context usage summary">
+        <div class="gauge-top">
+          <div class="gauge-left">
+            <span id="used-pct" class="used-pct mono">0%</span>
+            <div id="ratio-group" class="ratio-group mono">
               <span id="used-tok">0</span>
               <span class="ratio-sep">/</span>
               <span id="limit-tok" class="limit-tok">1M</span>
             </div>
+          </div>
+          <div class="gauge-right">
             <div class="segmented" role="group" aria-label="Visualization mode">
-              <button type="button" id="view-bar-btn" class="seg-btn on" data-view="bar" aria-label="Bar view" aria-pressed="true" title="Stacked bar view">
-                <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-                  <rect x="1.5" y="5.5" width="4.5" height="3" rx="1" fill="currentColor"/>
-                  <rect x="6.75" y="5.5" width="3" height="3" rx="1" fill="currentColor" opacity="0.65"/>
-                  <rect x="10.5" y="5.5" width="2" height="3" rx="1" fill="currentColor" opacity="0.32"/>
-                </svg>
-              </button>
-              <button type="button" id="view-grid-btn" class="seg-btn" data-view="grid" aria-label="Grid view" aria-pressed="false" title="Proportional cell grid view">
-                <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-                  <rect x="1.5" y="3.5" width="3" height="3" rx="0.6" fill="currentColor"/>
-                  <rect x="5.5" y="3.5" width="3" height="3" rx="0.6" fill="currentColor" opacity="0.7"/>
-                  <rect x="9.5" y="3.5" width="3" height="3" rx="0.6" fill="currentColor" opacity="0.35"/>
-                  <rect x="1.5" y="7.5" width="3" height="3" rx="0.6" fill="currentColor"/>
-                  <rect x="5.5" y="7.5" width="3" height="3" rx="0.6" fill="currentColor" opacity="0.7"/>
-                  <rect x="9.5" y="7.5" width="3" height="3" rx="0.6" fill="currentColor" opacity="0.35"/>
-                </svg>
-              </button>
+              <button type="button" id="view-bar-btn" class="seg-btn on" data-view="bar" aria-label="Bar view" aria-pressed="true" title="Stacked bar view">Bar</button>
+              <button type="button" id="view-grid-btn" class="seg-btn" data-view="grid" aria-label="Grid view" aria-pressed="false" title="Proportional cell grid view">Grid</button>
             </div>
           </div>
         </div>
@@ -63,113 +53,121 @@
         <div id="bar-wrap" class="bar-track" role="img" aria-label="Context window breakdown bar"></div>
         <div id="grid-wrap" class="cell-grid hidden" role="img" aria-label="Proportional context cell grid"></div>
 
-        <div id="live-quota-strip" class="live-quota-strip hidden" aria-label="Live Antigravity account quota"></div>
-        <div id="kpi-grid" class="kpi-grid" aria-label="Quota and efficiency metrics"></div>
-        <div id="guidance-box" class="guidance-list hidden" aria-label="Quota efficiency guidance"></div>
+        <div id="kpi-grid" class="metric-rail" aria-label="Session quota and efficiency metrics"></div>
 
         <div id="meta-strip" class="meta-strip hidden">
-          <span id="session-usage-pill" class="usage-pill num hidden"></span>
-          <span id="checkpoint-pill" class="checkpoint-pill num hidden"></span>
+          <span id="checkpoint-pill" class="checkpoint-pill mono hidden"></span>
         </div>
       </section>
 
-      <!-- Breakdown Table -->
-      <section class="breakdown" aria-label="Token breakdown by category">
-        <div id="rows-active" class="cat-grid"></div>
-        <div id="rows-footer" class="cat-footer-strip"></div>
-      </section>
+      <!-- 3. Clickable Guidance Advisory (Click to toggle History) -->
+      <section id="guidance-box" class="guidance-list hidden" aria-label="Quota efficiency guidance"></section>
 
-      <!-- Drill-Down Sections -->
-      <section id="accordions" class="accordions" aria-label="Detailed inspections">
-        <details id="sec-models" class="acc hidden" open>
-          <summary class="acc-head">
-            <svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-            <span class="acc-title">Agent &amp; model usage</span>
-            <span id="count-models" class="acc-count">0</span>
-          </summary>
-          <div id="body-models" class="acc-body"></div>
-        </details>
+      <!-- 4. Tabbed Lower Workbench (4 Tabs) -->
+      <section class="workbench" aria-label="Detailed telemetry">
+        <div class="wb-tabs" role="tablist" aria-label="Panel sections">
+          <button type="button" class="wb-tab on" data-main-tab="breakdown" role="tab" aria-selected="true">Breakdown</button>
+          <button type="button" class="wb-tab" data-main-tab="cost" role="tab" aria-selected="false">Cost</button>
+          <button type="button" class="wb-tab" data-main-tab="tools" role="tab" aria-selected="false">Tools</button>
+          <button type="button" class="wb-tab" data-main-tab="inspections" role="tab" aria-selected="false">Inspections</button>
+        </div>
 
-        <details id="sec-total-cost" class="acc hidden">
-          <summary class="acc-head">
-            <svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-            <span id="title-total-cost" class="acc-title">Total cost</span>
-            <span id="count-total-cost" class="acc-count">$0.00</span>
-          </summary>
-          <div id="body-total-cost" class="acc-body"></div>
-        </details>
+        <!-- Tab 1: Category Breakdown -->
+        <div id="pane-breakdown" class="wb-pane">
+          <div id="rows-active" class="cat-grid"></div>
+          <div id="rows-footer" class="cat-footer-strip"></div>
+        </div>
 
-        <details id="sec-caveman" class="acc hidden">
-          <summary class="acc-head">
-            <svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-            <span class="acc-title">Caveman savings</span>
-            <span id="count-caveman" class="acc-count">0</span>
-          </summary>
-          <div id="body-caveman" class="acc-body"></div>
-        </details>
+        <!-- Tab 2: Cost (This conv / 30d / All + USD / Quota % + Model Accordions) -->
+        <div id="pane-cost" class="wb-pane hidden">
+          <div id="body-total-cost"></div>
+        </div>
 
-        <details id="sec-tools" class="acc hidden">
-          <summary class="acc-head">
-            <svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-            <span class="acc-title">Tool calls</span>
-            <span id="count-tools" class="acc-count">0</span>
-          </summary>
-          <div id="body-tools" class="acc-body"></div>
-        </details>
+        <!-- Tab 3: Quick Tools & Caveman Summary -->
+        <div id="pane-tools" class="wb-pane hidden">
+          <div id="body-tools-quick"></div>
+        </div>
 
-        <details id="sec-mcp" class="acc hidden">
-          <summary class="acc-head">
-            <svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-            <span class="acc-title">MCP tools</span>
-            <span id="count-mcp" class="acc-count">0</span>
-          </summary>
-          <div id="body-mcp" class="acc-body"></div>
-        </details>
+        <!-- Tab 4: Inspections (Animated <details> Accordions + Agent & Model Usage) -->
+        <div id="pane-inspections" class="wb-pane hidden">
+          <div class="acc-toolbar">
+            <span>All drill-downs</span>
+            <button type="button" id="toggle-all-acc" class="text-btn" aria-expanded="false">Expand all</button>
+          </div>
+          <div id="accordions" class="accordions">
+            <details id="sec-models" class="acc hidden" open>
+              <summary class="acc-head">
+                <span class="acc-title">Agent &amp; model usage</span>
+                <span id="count-models" class="acc-count mono">0</span>
+              </summary>
+              <div id="body-models" class="acc-body"></div>
+            </details>
 
-        <details id="sec-rules" class="acc hidden">
-          <summary class="acc-head">
-            <svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-            <span class="acc-title">Rules &amp; memory</span>
-            <span id="count-rules" class="acc-count">0</span>
-          </summary>
-          <div id="body-rules" class="acc-body"></div>
-        </details>
+            <details id="sec-caveman" class="acc hidden">
+              <summary class="acc-head">
+                <span class="acc-title">Caveman savings</span>
+                <span id="count-caveman" class="acc-count mono">0</span>
+              </summary>
+              <div id="body-caveman" class="acc-body"></div>
+            </details>
 
-        <details id="sec-skills" class="acc hidden">
-          <summary class="acc-head">
-            <svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-            <span class="acc-title">Skills</span>
-            <span id="count-skills" class="acc-count">0</span>
-          </summary>
-          <div id="body-skills" class="acc-body"></div>
-        </details>
+            <details id="sec-tools" class="acc hidden">
+              <summary class="acc-head">
+                <span class="acc-title">Tool calls</span>
+                <span id="count-tools" class="acc-count mono">0</span>
+              </summary>
+              <div id="body-tools" class="acc-body"></div>
+            </details>
 
-        <details id="sec-agents" class="acc hidden">
-          <summary class="acc-head">
-            <svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-            <span class="acc-title">Agents &amp; subagents</span>
-            <span id="count-agents" class="acc-count">0</span>
-          </summary>
-          <div id="body-agents" class="acc-body"></div>
-        </details>
+            <details id="sec-mcp" class="acc hidden">
+              <summary class="acc-head">
+                <span class="acc-title">MCP tools</span>
+                <span id="count-mcp" class="acc-count mono">0</span>
+              </summary>
+              <div id="body-mcp" class="acc-body"></div>
+            </details>
 
-        <details id="sec-artifacts" class="acc hidden">
-          <summary class="acc-head">
-            <svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-            <span class="acc-title">Artifacts</span>
-            <span id="count-artifacts" class="acc-count">0</span>
-          </summary>
-          <div id="body-artifacts" class="acc-body"></div>
-        </details>
+            <details id="sec-rules" class="acc hidden">
+              <summary class="acc-head">
+                <span class="acc-title">Rules &amp; memory</span>
+                <span id="count-rules" class="acc-count mono">0</span>
+              </summary>
+              <div id="body-rules" class="acc-body"></div>
+            </details>
 
-        <details id="sec-growth" class="acc hidden">
-          <summary class="acc-head">
-            <svg class="chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-            <span class="acc-title">Context growth</span>
-            <span id="count-growth" class="acc-count">0</span>
-          </summary>
-          <div id="body-growth" class="acc-body"></div>
-        </details>
+            <details id="sec-skills" class="acc hidden">
+              <summary class="acc-head">
+                <span class="acc-title">Skills</span>
+                <span id="count-skills" class="acc-count mono">0</span>
+              </summary>
+              <div id="body-skills" class="acc-body"></div>
+            </details>
+
+            <details id="sec-agents" class="acc hidden">
+              <summary class="acc-head">
+                <span class="acc-title">Agents &amp; subagents</span>
+                <span id="count-agents" class="acc-count mono">0</span>
+              </summary>
+              <div id="body-agents" class="acc-body"></div>
+            </details>
+
+            <details id="sec-artifacts" class="acc hidden">
+              <summary class="acc-head">
+                <span class="acc-title">Artifacts</span>
+                <span id="count-artifacts" class="acc-count mono">0</span>
+              </summary>
+              <div id="body-artifacts" class="acc-body"></div>
+            </details>
+
+            <details id="sec-growth" class="acc hidden">
+              <summary class="acc-head">
+                <span class="acc-title">Context growth</span>
+                <span id="count-growth" class="acc-count mono">0</span>
+              </summary>
+              <div id="body-growth" class="acc-body"></div>
+            </details>
+          </div>
+        </div>
       </section>
     </main>
   </div>
@@ -186,6 +184,6 @@
     </div>
   </section>
 
-  <script src="/app.js?v=1.13.0"></script>
+  <script src="/app.js?v=2.0.0"></script>
 </body>
 </html>

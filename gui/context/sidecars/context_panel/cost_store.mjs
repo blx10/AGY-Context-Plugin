@@ -203,6 +203,26 @@ export class CostStore {
       GROUP BY m.model_id
       ORDER BY cost_usd DESC, total_tokens DESC
     `);
+    this._stmtGroupCostSinceAll = this.db.prepare(`
+      SELECT COALESCE(SUM(m.cost_usd), 0) AS cost_usd
+      FROM session_models m
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND ${sinceFilter('s.')}
+    `);
+    this._stmtGroupCostSince3p = this.db.prepare(`
+      SELECT COALESCE(SUM(m.cost_usd), 0) AS cost_usd
+      FROM session_models m
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND ${sinceFilter('s.')}
+        AND (LOWER(m.model_id) LIKE 'claude%' OR LOWER(m.model_id) LIKE 'gpt%' OR LOWER(m.model_id) LIKE 'o1%' OR LOWER(m.model_id) LIKE 'o3%' OR LOWER(m.model_id) LIKE 'o4%')
+    `);
+    this._stmtGroupCostSinceGemini = this.db.prepare(`
+      SELECT COALESCE(SUM(m.cost_usd), 0) AS cost_usd
+      FROM session_models m
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND ${sinceFilter('s.')}
+        AND NOT (LOWER(m.model_id) LIKE 'claude%' OR LOWER(m.model_id) LIKE 'gpt%' OR LOWER(m.model_id) LIKE 'o1%' OR LOWER(m.model_id) LIKE 'o3%' OR LOWER(m.model_id) LIKE 'o4%')
+    `);
   }
 
   /**
@@ -430,6 +450,18 @@ export class CostStore {
       allTime,
       last30Days,
     };
+  }
+
+  getGroupCostSince(cutoffMs, groupKind = 'all') {
+    const ms = Number(cutoffMs) || 0;
+    const iso = new Date(ms).toISOString();
+    const stmt = groupKind === 'gemini'
+      ? this._stmtGroupCostSinceGemini
+      : groupKind === '3p'
+        ? this._stmtGroupCostSince3p
+        : this._stmtGroupCostSinceAll;
+    const row = stmt.get(iso, ms);
+    return Number(row?.cost_usd) || 0;
   }
 
   close() {

@@ -22,20 +22,29 @@
     { key: 'checkpointBuffer', label: 'Checkpoint buffer', color: 'var(--c-compact)', targetSec: 'sec-growth' },
   ];
 
-  try {
-    localStorage.removeItem('context_panel_limit');
-    localStorage.removeItem('context_panel_plan');
-    localStorage.removeItem('context_panel_metric_mode');
-    localStorage.removeItem('context_panel_custom_budget');
-  } catch {}
+  const PLAN_PRESETS = {
+    free: { label: 'Free', weeklyUsd: 15, fiveHourUsd: 3 },
+    pro: { label: 'Pro', weeklyUsd: 100, fiveHourUsd: 20 },
+    ultra: { label: 'Ultra', weeklyUsd: 500, fiveHourUsd: 100 },
+  };
 
   const savedCostRange = localStorage.getItem('context_panel_cost_range');
+  const savedCostUnit = localStorage.getItem('context_panel_cost_unit');
+  const savedMainTab = localStorage.getItem('context_panel_main_tab');
+  const savedPlanMode = localStorage.getItem('context_panel_plan_mode');
+  const savedCustomWeekly = Number(localStorage.getItem('context_panel_custom_weekly')) || 100;
+
   const state = {
     etag: '',
     snap: null,
     workspaces: [],
     viewMode: localStorage.getItem('context_panel_view') === 'grid' ? 'grid' : 'bar',
+    mainTab: ['breakdown', 'cost', 'tools', 'inspections'].includes(savedMainTab) ? savedMainTab : 'breakdown',
     costRange: ['session', '30d', 'all'].includes(savedCostRange) ? savedCostRange : 'session',
+    costUnit: savedCostUnit === 'quota' ? 'quota' : 'usd',
+    planMode: ['auto', 'free', 'pro', 'ultra', 'custom'].includes(savedPlanMode) ? savedPlanMode : 'auto',
+    customWeeklyUsd: Math.max(5, savedCustomWeekly),
+    planPickerOpen: false,
     lastConvId: '',
     guidanceHistory: [],
     guidanceHistoryConvId: '',
@@ -44,6 +53,83 @@
     hoverKey: null,
     timer: null,
   };
+
+  function getActivePlan(snap) {
+    const cal = snap?.quotaCalibration || {
+      detectedPlan: 'Pro',
+      weeklyBudgetUsd: 100,
+      fiveHourBudgetUsd: 20,
+      confidence: 'default',
+      sampleNote: 'Default Pro estimate ($100/wk)',
+    };
+    if (state.planMode === 'auto') {
+      return {
+        mode: 'auto',
+        label: cal.detectedPlan || 'Pro',
+        tag: cal.confidence === 'calibrated' ? 'auto' : 'est.',
+        weeklyUsd: Math.max(5, Number(cal.weeklyBudgetUsd) || 100),
+        fiveHourUsd: Math.max(1, Number(cal.fiveHourBudgetUsd) || 20),
+        note: cal.sampleNote || '',
+      };
+    }
+    if (state.planMode === 'custom') {
+      const w = Math.max(5, Number(state.customWeeklyUsd) || 100);
+      return {
+        mode: 'custom',
+        label: `Custom $${Math.round(w)}/wk`,
+        tag: 'manual',
+        weeklyUsd: w,
+        fiveHourUsd: w / 5,
+        note: `Manual weekly budget: $${w.toFixed(0)}/wk · $${(w / 5).toFixed(0)}/5h`,
+      };
+    }
+    const preset = PLAN_PRESETS[state.planMode] || PLAN_PRESETS.pro;
+    return {
+      mode: state.planMode,
+      label: preset.label,
+      tag: 'manual',
+      weeklyUsd: preset.weeklyUsd,
+      fiveHourUsd: preset.fiveHourUsd,
+      note: `${preset.label} preset: $${preset.weeklyUsd}/wk · $${preset.fiveHourUsd}/5h`,
+    };
+  }
+
+  function fmtQuotaPct(usd, budget, suffix = '') {
+    const val = Number(usd) || 0;
+    const b = Math.max(0.01, Number(budget) || 1);
+    const pct = (val / b) * 100;
+    const str = pct < 0.1 && pct > 0 ? '<0.1%' : pct >= 100 ? `${pct.toFixed(0)}%` : `${pct.toFixed(1)}%`;
+    return suffix ? `${str} ${suffix}` : str;
+  }
+
+  function fmtResetCountdown(iso) {
+    if (!iso) return 'full';
+    const ms = Date.parse(iso) - Date.now();
+    if (!Number.isFinite(ms) || ms <= 0) return 'soon';
+    const totalMin = Math.round(ms / 60000);
+    const days = Math.floor(totalMin / 1440);
+    const hours = Math.floor((totalMin % 1440) / 60);
+    const mins = totalMin % 60;
+    if (days > 0) return `${days}d ${hours}h`;
+    if (hours > 0) return `${hours}h ${mins}m`;
+    return `${mins}m`;
+  }
+
+  function setMainTab(tab) {
+    state.mainTab = ['breakdown', 'cost', 'tools', 'inspections'].includes(tab) ? tab : 'breakdown';
+    try {
+      localStorage.setItem('context_panel_main_tab', state.mainTab);
+    } catch {}
+    document.querySelectorAll('[data-main-tab]').forEach((btn) => {
+      const on = btn.dataset.mainTab === state.mainTab;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-selected', String(on));
+    });
+    ['breakdown', 'cost', 'tools', 'inspections'].forEach((id) => {
+      const pane = $(`pane-${id}`);
+      if (pane) pane.classList.toggle('hidden', id !== state.mainTab);
+    });
+  }
 
   // ---------- Theme Sync ----------
   function syncScheme() {
@@ -207,6 +293,7 @@
   function jumpToSection(secId) {
     const el = $(secId);
     if (!el || el.classList.contains('hidden')) return;
+    setMainTab('inspections');
     el.open = true;
     el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
@@ -452,13 +539,9 @@
     if (!strip) return;
     const lq = snap?.liveQuota;
     const groups = Array.isArray(lq?.groups) ? lq.groups : [];
-    if (groups.length === 0) {
-      strip.classList.add('hidden');
-      strip.innerHTML = '';
-      return;
-    }
+    const plan = getActivePlan(snap);
 
-    const fetchedLabel = lq.fetchedAt
+    const fetchedLabel = lq?.fetchedAt
       ? new Date(lq.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       : '';
 
@@ -466,48 +549,69 @@
       const buckets = Array.isArray(g.buckets) ? g.buckets : [];
       const b5h = buckets.find((b) => b.window === '5h');
       const bW = buckets.find((b) => b.window === 'weekly');
-      const ordered = [
-        b5h ? { label: '5h', bucket: b5h } : null,
-        bW ? { label: 'wk', bucket: bW } : null,
-      ].filter(Boolean);
+      const p5 = b5h ? Math.max(0, Math.min(100, Number(b5h.remainingPct) || 0)) : null;
+      const pW = bW ? Math.max(0, Math.min(100, Number(bW.remainingPct) || 0)) : null;
+      const t5 = p5 !== null ? quotaTone(p5) : 'good';
+      const tW = pW !== null ? quotaTone(pW) : 'good';
 
       const shortName = g.name
         .replace(/\s+models?$/i, '')
         .replace(/\s+and\s+/i, '/');
-      const rowsHtml = ordered.map(({ label, bucket }) => {
-        const pct = Math.max(0, Math.min(100, Number(bucket.remainingPct) || 0));
-        const tone = quotaTone(pct);
-        const reset = fmtResetShort(bucket.resetTime);
-        const title = `${bucket.description || bucket.name}${reset ? ` · Resets ${reset}` : ''}`;
-        return `
-          <div class="lq-metric" title="${esc(title)}">
-            <div class="lq-row-top">
-              <span>${esc(label)}</span>
-              <span class="lq-pct num tone-${tone}">${pct.toFixed(0)}%</span>
-            </div>
-            <div class="lq-bar"><div class="lq-bar-fill tone-${tone}" style="width: ${pct}%"></div></div>
-          </div>
-        `;
-      }).join('');
+
+      const r5 = b5h ? fmtResetCountdown(b5h.resetTime) : '—';
+      const rW = bW ? fmtResetCountdown(bW.resetTime) : '—';
+      const tipParts = [];
+      if (b5h) tipParts.push(`5h: ${b5h.description || `${p5.toFixed(0)}% left`}${b5h.resetTime ? ` (${fmtResetShort(b5h.resetTime)})` : ''}`);
+      if (bW) tipParts.push(`Weekly: ${bW.description || `${pW.toFixed(0)}% left`}${bW.resetTime ? ` (${fmtResetShort(bW.resetTime)})` : ''}`);
 
       return `
-        <div class="lq-card" title="${esc(g.description || g.name)}">
-          <span class="lq-name">${esc(shortName)}</span>
-          <div class="lq-metrics">${rowsHtml}</div>
+        <div class="qb-cell" title="${esc(tipParts.join(' | ') || g.description || g.name)}">
+          <div class="qb-row-1">
+            <span class="qb-name">${esc(shortName)}</span>
+            <span class="qb-nums mono">
+              ${p5 !== null ? `<span>5h <strong class="tone-${t5}">${p5.toFixed(0)}%</strong></span>` : ''}
+              ${pW !== null ? `<span>wk <strong class="tone-${tW}">${pW.toFixed(0)}%</strong></span>` : ''}
+            </span>
+          </div>
+          <div class="qb-bars">
+            <div class="qb-track"><div class="qb-fill tone-${t5}" style="width:${p5 ?? 0}%"></div></div>
+            <div class="qb-track"><div class="qb-fill tone-${tW}" style="width:${pW ?? 0}%"></div></div>
+          </div>
+          <div class="qb-row-2 mono">↻ 5h: ${esc(r5)} · wk: ${esc(rW)}</div>
         </div>
       `;
     }).join('');
 
+    const pickerHtml = state.planPickerOpen
+      ? `
+        <div class="plan-picker" role="group" aria-label="Select quota plan">
+          <button type="button" class="plan-opt${state.planMode === 'auto' ? ' on' : ''}" data-set-plan="auto">Auto</button>
+          <button type="button" class="plan-opt${state.planMode === 'free' ? ' on' : ''}" data-set-plan="free">Free</button>
+          <button type="button" class="plan-opt${state.planMode === 'pro' ? ' on' : ''}" data-set-plan="pro">Pro</button>
+          <button type="button" class="plan-opt${state.planMode === 'ultra' ? ' on' : ''}" data-set-plan="ultra">Ultra</button>
+          <span class="plan-custom-wrap">
+            <input type="number" id="custom-weekly-input" class="plan-custom-input mono" min="5" max="5000" step="5" value="${Math.round(state.customWeeklyUsd)}" aria-label="Custom weekly USD budget">
+            <button type="button" class="plan-opt${state.planMode === 'custom' ? ' on' : ''}" data-apply-custom-plan>$/wk</button>
+          </span>
+          <div class="plan-picker-note mono">${esc(plan.note)}</div>
+        </div>
+      `
+      : '';
+
     strip.classList.remove('hidden');
     strip.innerHTML = `
-      <div class="live-quota-head">
-        <span class="live-quota-title" title="${esc(lq.description || 'Live quota from agy usage')}">
-          <span class="live-quota-dot"></span>
-          <span>Live quota${fetchedLabel ? ` · ${esc(fetchedLabel)}` : ''}</span>
-        </span>
-        <button type="button" class="live-quota-refresh" data-refresh-live-quota title="Refresh live quota from agy usage">↻</button>
+      <div class="lq-top-bar">
+        <div class="lq-top-left">
+          <button type="button" class="plan-btn" data-toggle-plan-picker aria-expanded="${state.planPickerOpen}" title="Click to change detected plan (${esc(plan.note)})">
+            <span>Plan: ${esc(plan.label)}</span>
+            <span class="plan-tag">(${esc(plan.tag)}) ▾</span>
+          </button>
+          ${fetchedLabel ? `<span class="mono">${esc(fetchedLabel)}</span>` : ''}
+        </div>
+        <button type="button" class="lq-refresh-btn" data-refresh-live-quota title="Refresh live quota from agy usage">↻</button>
       </div>
-      <div class="live-quota-grid">${cardsHtml}</div>
+      ${pickerHtml}
+      ${cardsHtml ? `<div class="quota-bar">${cardsHtml}</div>` : ''}
     `;
   }
 
@@ -519,6 +623,7 @@
     const cache = snap.cache || {};
     const usedPct = Number(snap.usedPercent) || 0;
     const eff = computeEfficiencyAndGuidance(snap);
+    const plan = getActivePlan(snap);
 
     const cacheTone = eff.effHit >= 75 ? 'good' : eff.effHit >= 50 ? 'warn' : 'bad';
     const headroomTone = usedPct >= 85 ? 'bad' : usedPct >= 70 ? 'warn' : 'good';
@@ -533,61 +638,57 @@
       ? Math.max(0, Math.floor((snap.freeTokens || 0) / Math.max(1500, snap.categories.sinceLastCache)))
       : null;
     const headroomSub = estTurnsLeft !== null && estTurnsLeft < 99
-      ? `of ${limitLabel} · ~${estTurnsLeft}t`
-      : `of ${limitLabel} limit`;
+      ? `~${estTurnsLeft} turns left`
+      : `of ${limitLabel}`;
 
-    const savedSub = snap.cost?.totalUsd > 0
-      ? `vs ${fmtUsd(snap.cost.totalUsd)} spent`
-      : 'prompt cache';
-    const savedCardTitle = 'Estimated API cost avoided in this session via prompt caching';
+    const sessionUsd = Number(snap.cost?.totalUsd) ||
+      (snap.details?.modelUsage || []).reduce((acc, m) => acc + (Number(m.costUsd) || 0), 0);
+    const sess5hStr = sessionUsd > 0 ? `~${fmtQuotaPct(sessionUsd, plan.fiveHourUsd, '5h')}` : '0% 5h';
+    const sessWkStr = sessionUsd > 0 ? `${fmtQuotaPct(sessionUsd, plan.weeklyUsd, 'wk')} · ${fmtUsd(sessionUsd)}` : '$0.00';
 
     kpiGrid.innerHTML = `
-      <div class="kpi-card" title="Last turn: ${eff.lastHit}% (${fmtTok(cache.cachedTokens || 0)} / ${fmtTok(cache.lastPromptTokens || 0)})${eff.hasSessionCache ? ` · Session: ${eff.effHit}%` : ''}">
-        <span class="kpi-label">Cache hit</span>
-        <span class="kpi-val num tone-${cacheTone}">${eff.lastHit}%</span>
-        <span class="kpi-sub num">${esc(cacheSub)}</span>
+      <div class="mr-item" title="Last turn: ${eff.lastHit}% (${fmtTok(cache.cachedTokens || 0)} / ${fmtTok(cache.lastPromptTokens || 0)})${eff.hasSessionCache ? ` · Session: ${eff.effHit}%` : ''}">
+        <span class="mr-k">Cache hit</span>
+        <span class="mr-v mono tone-${cacheTone}">${eff.lastHit}%</span>
+        <span class="mr-s mono">${esc(cacheSub)}</span>
       </div>
-      <div class="kpi-card" title="Remaining context budget before hitting ${limitLabel}">
-        <span class="kpi-label">Context left</span>
-        <span class="kpi-val num tone-${headroomTone}">${fmtTok(snap.freeTokens)}</span>
-        <span class="kpi-sub num">${esc(headroomSub)}</span>
+      <div class="mr-item" title="Estimated quota spent in this session based on ${esc(plan.label)} (${esc(plan.note)})">
+        <span class="mr-k">Session quota</span>
+        <span class="mr-v mono tone-accent">${esc(sess5hStr)}</span>
+        <span class="mr-s mono">${esc(sessWkStr)}</span>
       </div>
-      <div class="kpi-card" title="Weighted score from cache hit rate, remaining headroom, tool footprint, and static overhead (${fmtTok(eff.staticOverhead)})">
-        <span class="kpi-label">Efficiency</span>
-        <span class="kpi-val num tone-${eff.scoreTone}">${eff.score}/100</span>
-        <span class="kpi-sub">${esc(eff.scoreLabel)}</span>
+      <div class="mr-item" title="Weighted score from cache hit rate, remaining headroom, tool footprint, and static overhead (${fmtTok(eff.staticOverhead)})">
+        <span class="mr-k">Efficiency</span>
+        <span class="mr-v mono tone-${eff.scoreTone}">${eff.score}/100</span>
+        <span class="mr-s">${esc(eff.scoreLabel)}</span>
       </div>
-      <div class="kpi-card" title="${esc(savedCardTitle)}">
-        <span class="kpi-label">Cache saved</span>
-        <span class="kpi-val num tone-good">${esc(fmtUsd(eff.cacheSavedUsd))}</span>
-        <span class="kpi-sub num">${esc(savedSub)}</span>
+      <div class="mr-item" title="Remaining context budget before hitting ${limitLabel}">
+        <span class="mr-k">Headroom</span>
+        <span class="mr-v mono tone-${headroomTone}">${fmtTok(snap.freeTokens)}</span>
+        <span class="mr-s mono">${esc(headroomSub)}</span>
       </div>
     `;
 
     const history = recordGuidanceHistory(snap, eff.tips);
-    const primaryTone = eff.tips[0]?.tone || 'good';
-    const histToggleBtn = history.length > 0
-      ? `<button type="button" class="guidance-hist-toggle${state.guidanceHistoryOpen ? ' open' : ''}" data-toggle-guidance-history aria-expanded="${state.guidanceHistoryOpen}">History · ${history.length}<svg class="hist-chev" width="9" height="9" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.25 6 7.75l3.5-3.5"/></svg></button>`
-      : '';
-
-    const tipsHtml = eff.tips
-      .map((tip, idx) => {
-        const clickable = Boolean(tip.targetSec);
-        return `
-          <div class="guidance-row${clickable ? ' clickable' : ''}"${clickable ? ` data-target="${esc(tip.targetSec)}" role="button" tabindex="0"` : ''}>
-            <div class="guidance-row-head">
-              <span class="guidance-title">${esc(tip.title)}</span>
-              ${idx === 0 ? histToggleBtn : ''}
-            </div>
-            <span class="guidance-detail">${esc(tip.detail)}</span>
-          </div>
-        `;
-      })
-      .join('');
+    const primaryTip = eff.tips[0] || {
+      tone: 'good',
+      title: 'Healthy context balance',
+      detail: 'No overhead warnings recorded yet.',
+    };
+    const primaryTone = primaryTip.tone || 'good';
+    const extraTipsHtml = eff.tips.slice(1).map((tip) => `
+      <div class="guidance-hist-row">
+        <span class="guidance-hist-main">
+          <span class="guidance-hist-dot tone-${esc(tip.tone || 'warn')}"></span>
+          <span class="guidance-hist-title">${esc(tip.title)} — ${esc(tip.detail)}</span>
+        </span>
+      </div>
+    `).join('');
 
     const historyHtml = history.length > 0
       ? `
         <div class="guidance-hist-panel${state.guidanceHistoryOpen ? '' : ' hidden'}">
+          ${extraTipsHtml}
           ${[...history].reverse().slice(0, 12).map((h) => {
             const t = h.at ? new Date(h.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
             return `
@@ -596,7 +697,7 @@
                   <span class="guidance-hist-dot tone-${esc(h.tone || 'good')}"></span>
                   <span class="guidance-hist-title">${esc(h.title)}</span>
                 </span>
-                <span class="guidance-hist-time num">${h.step ? `s${h.step}` : ''}${h.step && t ? ' · ' : ''}${esc(t)}</span>
+                <span class="guidance-hist-time mono">${h.step ? `s${h.step}` : ''}${h.step && t ? ' · ' : ''}${esc(t)}</span>
               </div>
             `;
           }).join('')}
@@ -606,7 +707,18 @@
 
     guidanceBox.classList.toggle('hidden', eff.tips.length === 0 && history.length === 0);
     guidanceBox.innerHTML = (eff.tips.length > 0 || history.length > 0)
-      ? `<div class="guidance-card tone-${primaryTone}"><div class="guidance-active">${tipsHtml}</div>${historyHtml}</div>`
+      ? `
+        <div class="guidance-card tone-${primaryTone}">
+          <button type="button" class="guidance-trigger" data-toggle-guidance-history aria-expanded="${state.guidanceHistoryOpen}">
+            <div class="guidance-row-head">
+              <span class="guidance-title">${esc(primaryTip.title)}</span>
+              <span class="guidance-hist-badge mono">History (${history.length}) <span class="hist-chev">▾</span></span>
+            </div>
+            <span class="guidance-detail">${esc(primaryTip.detail)}</span>
+          </button>
+          ${historyHtml}
+        </div>
+      `
       : '';
   }
 
@@ -615,6 +727,7 @@
     const cats = snap.categories;
     const details = snap.details;
 
+    const maxCatVal = Math.max(1, ...CATEGORIES.map((c) => cats[c.key] || 0));
     const activeHtml = [];
     for (const c of CATEGORIES) {
       const val = cats[c.key] || 0;
@@ -624,6 +737,7 @@
       const isExpanded = isExpand && state.expandedInline.has(c.expandGroup);
       const validTarget = c.targetSec && hasSectionItems(c.targetSec, details) ? c.targetSec : '';
       const clickable = isExpand || Boolean(validTarget);
+      const relPct = val > 0 ? Math.max(3, Math.round((val / maxCatVal) * 100)) : 0;
 
       const a11yAttrs = clickable
         ? isExpand
@@ -638,40 +752,45 @@
             <span class="cat-label">${esc(c.label)}</span>
             ${isExpand ? INLINE_CHEV : ''}
           </span>
-          <span class="cat-tok num">${fmtTok(val)}</span>
-          <span class="cat-pct num">${fmtPct(val, limit)}</span>
+          <span class="cat-bar-cell"><span class="cat-bar-fill" style="width:${relPct}%;background:${c.color}"></span></span>
+          <span class="cat-tok mono">${fmtTok(val)}</span>
+          <span class="cat-pct mono">${fmtPct(val, limit)}</span>
         </div>
       `);
 
       if (c.key === 'agentResponses' && isExpanded) {
         activeHtml.push(`
-          <div class="cat-row sub sub-span">
+          <div class="cat-row sub">
             <span class="swatch" style="background:${c.color}"></span>
             <span class="cat-label-wrap"><span class="cat-label">Replies</span></span>
-            <span class="cat-tok num">${fmtTok(cats.agentReplies)}</span>
-            <span class="cat-pct num">${fmtPct(cats.agentReplies, limit)}</span>
+            <span class="cat-bar-cell"></span>
+            <span class="cat-tok mono">${fmtTok(cats.agentReplies)}</span>
+            <span class="cat-pct mono">${fmtPct(cats.agentReplies, limit)}</span>
           </div>
-          <div class="cat-row sub sub-span">
+          <div class="cat-row sub">
             <span class="swatch" style="background:${c.color}"></span>
             <span class="cat-label-wrap"><span class="cat-label">Thinking / reasoning</span></span>
-            <span class="cat-tok num">${fmtTok(cats.agentThinking)}</span>
-            <span class="cat-pct num">${fmtPct(cats.agentThinking, limit)}</span>
+            <span class="cat-bar-cell"></span>
+            <span class="cat-tok mono">${fmtTok(cats.agentThinking)}</span>
+            <span class="cat-pct mono">${fmtPct(cats.agentThinking, limit)}</span>
           </div>
         `);
       }
       if (c.key === 'toolCalls' && isExpanded) {
         activeHtml.push(`
-          <div class="cat-row sub sub-span">
+          <div class="cat-row sub">
             <span class="swatch" style="background:${c.color}"></span>
             <span class="cat-label-wrap"><span class="cat-label">Tool outputs</span></span>
-            <span class="cat-tok num">${fmtTok(cats.toolCallOutputs)}</span>
-            <span class="cat-pct num">${fmtPct(cats.toolCallOutputs, limit)}</span>
+            <span class="cat-bar-cell"></span>
+            <span class="cat-tok mono">${fmtTok(cats.toolCallOutputs)}</span>
+            <span class="cat-pct mono">${fmtPct(cats.toolCallOutputs, limit)}</span>
           </div>
-          <div class="cat-row sub sub-span">
+          <div class="cat-row sub">
             <span class="swatch" style="background:${c.color}"></span>
             <span class="cat-label-wrap"><span class="cat-label">Tool arguments</span></span>
-            <span class="cat-tok num">${fmtTok(cats.toolCallArgs)}</span>
-            <span class="cat-pct num">${fmtPct(cats.toolCallArgs, limit)}</span>
+            <span class="cat-bar-cell"></span>
+            <span class="cat-tok mono">${fmtTok(cats.toolCallArgs)}</span>
+            <span class="cat-pct mono">${fmtPct(cats.toolCallArgs, limit)}</span>
           </div>
         `);
       }
@@ -748,25 +867,37 @@
   }
 
   function renderTotalCost(snap) {
+    const body = $('body-total-cost');
+    if (!body) return false;
     const tc = snap?.totalCost;
     const sessionSum = buildSessionCostSummary(snap);
     const hasSession = sessionSum.totalTokens > 0 || sessionSum.totalTurns > 0;
     const showTotalCost = Boolean(hasSession || (tc && (tc.sessionCount > 0 || tc.totalTokens > 0)));
-    $('sec-total-cost').classList.toggle('hidden', !showTotalCost);
-    if (!showTotalCost) return false;
+    if (!showTotalCost) {
+      body.innerHTML = '<div class="cost-note">No cost data recorded yet.</div>';
+      return false;
+    }
 
+    const plan = getActivePlan(snap);
     const allTime = tc?.allTime || tc || sessionSum;
     const last30 = tc?.last30Days || null;
     const activeRange =
       state.costRange === 'all' ? 'all' : state.costRange === '30d' && last30 ? '30d' : 'session';
     const active = activeRange === 'all' ? allTime : activeRange === '30d' ? last30 : sessionSum;
+    const isQuota = state.costUnit === 'quota';
 
-    const convBadge = fmtUsd(sessionSum.totalCostUsd);
-    const d30Badge = last30 ? fmtUsd(last30.totalCostUsd) : fmtUsd(allTime.totalCostUsd);
-
-    $('count-total-cost').innerHTML = last30
-      ? `Conv <span class="cost-val">${esc(convBadge)}</span> · 30d <span class="cost-val">${esc(d30Badge)}</span>`
-      : `Conv <span class="cost-val">${esc(convBadge)}</span> · All <span class="cost-val">${esc(fmtUsd(allTime.totalCostUsd))}</span>`;
+    const fmtCostOrQuota = (usd) => {
+      if (!isQuota) return fmtUsd(usd);
+      return activeRange === 'session'
+        ? `~${fmtQuotaPct(usd, plan.fiveHourUsd, '5h')}`
+        : `~${fmtQuotaPct(usd, plan.weeklyUsd, 'wk')}`;
+    };
+    const fmtAltUnit = (usd) => {
+      if (isQuota) return fmtUsd(usd);
+      return activeRange === 'session'
+        ? `~${fmtQuotaPct(usd, plan.fiveHourUsd, '5h')}`
+        : `~${fmtQuotaPct(usd, plan.weeklyUsd, 'wk')}`;
+    };
 
     const periodPrompt = (p) => (p.inputTokens || 0) + (p.cachedTokens || 0);
     const periodCachePct = (p) => {
@@ -775,74 +906,132 @@
       return tot > 0 ? Number(((p.cachedTokens / tot) * 100).toFixed(1)) : 0;
     };
 
-    const tabsHtml = `
-      <div class="period-tabs" role="tablist" aria-label="Usage period">
-        <button type="button" class="period-tab${activeRange === 'session' ? ' active' : ''}" data-cost-range="session" role="tab" aria-selected="${activeRange === 'session'}">This conv</button>
-        <button type="button" class="period-tab${activeRange === '30d' ? ' active' : ''}" data-cost-range="30d" role="tab" aria-selected="${activeRange === '30d'}"${last30 ? '' : ' disabled'}>30 days</button>
-        <button type="button" class="period-tab${activeRange === 'all' ? ' active' : ''}" data-cost-range="all" role="tab" aria-selected="${activeRange === 'all'}">All time</button>
+    const controlsHtml = `
+      <div class="cost-controls">
+        <div class="segmented" role="tablist" aria-label="Usage period">
+          <button type="button" class="seg-btn${activeRange === 'session' ? ' on' : ''}" data-cost-range="session" role="tab" aria-selected="${activeRange === 'session'}">This conv</button>
+          <button type="button" class="seg-btn${activeRange === '30d' ? ' on' : ''}" data-cost-range="30d" role="tab" aria-selected="${activeRange === '30d'}"${last30 ? '' : ' disabled'}>30 days</button>
+          <button type="button" class="seg-btn${activeRange === 'all' ? ' on' : ''}" data-cost-range="all" role="tab" aria-selected="${activeRange === 'all'}">All time</button>
+        </div>
+        <div class="segmented" role="group" aria-label="Cost display unit">
+          <button type="button" class="seg-btn${!isQuota ? ' on' : ''}" data-cost-unit="usd" aria-pressed="${!isQuota}">USD</button>
+          <button type="button" class="seg-btn${isQuota ? ' on' : ''}" data-cost-unit="quota" aria-pressed="${isQuota}">Quota %</button>
+        </div>
       </div>
     `;
 
-    const heroVal = fmtUsd(active.totalCostUsd);
-
     const heroMetaParts = [];
-    if (activeRange !== 'session') {
-      heroMetaParts.push(`${active.sessionCount}s`);
-    }
+    if (activeRange !== 'session') heroMetaParts.push(`${active.sessionCount}s`);
     heroMetaParts.push(`${active.totalTurns}t`);
     heroMetaParts.push(`${periodCachePct(active)}% cache`);
     if (activeRange === '30d') {
-      heroMetaParts.push(`${fmtUsd((active.totalCostUsd || 0) / 30)}/d`);
+      heroMetaParts.push(`${fmtCostOrQuota((active.totalCostUsd || 0) / 30)}/d`);
     }
 
     const heroHtml = `
-      <div class="period-hero" title="${esc(fmtUsd(active.totalCostUsd))} estimated API-equivalent cost">
-        <span class="period-hero-val num">${esc(heroVal)}</span>
-        <span class="period-hero-meta num">${esc(heroMetaParts.join(' · '))}</span>
+      <div class="period-hero" title="${esc(fmtUsd(active.totalCostUsd))} · ${esc(plan.label)} (${esc(plan.note)})">
+        <span class="period-hero-val mono">${esc(fmtCostOrQuota(active.totalCostUsd))}</span>
+        <span class="period-hero-meta mono">${esc(heroMetaParts.join(' · '))}</span>
       </div>
     `;
 
     const periodLabel = activeRange === 'session' ? 'this conv' : activeRange === '30d' ? 'last 30 days' : 'all time';
-    const modelRows = (active.byModel || [])
-      .map((m) => `
-        <div class="item-row" title="in ${fmtTok(m.inputTokens)} · cache ${fmtTok(m.cachedTokens)} · out ${fmtTok(m.outputTokens)} · ${m.sessions} ${m.sessions === 1 ? 'session' : 'sessions'} · ${fmtUsd(m.costUsd)}">
-          <div class="item-main">
-            <span class="item-name">${esc(m.label)}</span>
-            <span class="badge">${m.turns} ${m.turns === 1 ? 'turn' : 'turns'}</span>
+    const modelAccordions = (active.byModel || [])
+      .map((m, idx) => `
+        <details class="acc"${idx === 0 ? ' open' : ''}>
+          <summary>
+            <span class="acc-title">${esc(m.label)}</span>
+            <span class="acc-count mono">${esc(fmtCostOrQuota(m.costUsd))}</span>
+          </summary>
+          <div class="acc-body">
+            <div class="item-row">
+              <span class="item-name">Volume</span>
+              <span class="item-tok mono">${activeRange !== 'session' ? `${m.sessions}s · ` : ''}${m.turns} ${m.turns === 1 ? 'turn' : 'turns'}</span>
+            </div>
+            <div class="item-row">
+              <span class="item-name">Input / Cached / Output</span>
+              <span class="item-tok mono">${fmtTok(m.inputTokens)} / ${fmtTok(m.cachedTokens)} / ${fmtTok(m.outputTokens)}</span>
+            </div>
+            <div class="item-row">
+              <span class="item-name">${isQuota ? 'API-equivalent USD' : 'Quota equivalent'}</span>
+              <span class="item-tok mono">${esc(fmtAltUnit(m.costUsd))}</span>
+            </div>
           </div>
-          <div class="item-right">
-            <span class="item-tok num">${fmtTok(m.totalTokens)}</span>
-            <span class="item-cost num">${esc(fmtUsd(m.costUsd))}</span>
-          </div>
-        </div>
+        </details>
       `)
       .join('');
 
-    const totalBreakdownText = `in ${fmtUsd(active.inputCostUsd)} · cache ${fmtUsd(active.cachedCostUsd)} · out ${fmtUsd(active.outputCostUsd)}`;
-
-    $('body-total-cost').innerHTML = `
-      ${tabsHtml}
+    body.innerHTML = `
+      ${controlsHtml}
       ${heroHtml}
-      <div class="item-row" title="Uncached input ${fmtTok(active.inputTokens)} · Cache read ${fmtTok(active.cachedTokens)} · Output ${fmtTok(active.outputTokens)}">
-        <div class="item-main"><span class="item-name">Tokens</span></div>
-        <div class="item-right"><span class="item-tok num">${fmtTok(active.totalTokens)} (${fmtTok(active.inputTokens)} in · ${fmtTok(active.cachedTokens)} cache · ${fmtTok(active.outputTokens)} out)</span></div>
-      </div>
-      <div class="item-row">
-        <div class="item-main"><span class="item-name">Breakdown</span></div>
-        <div class="item-right"><span class="item-tok num">${esc(totalBreakdownText)}</span></div>
-      </div>
-      ${(active.cavemanSavedUsd || 0) > 0 || (active.cavemanSavedTokens || 0) > 0 ? `
-      <div class="item-row" title="Estimated output API cost avoided by Caveman across ${periodLabel}">
-        <div class="item-main">
-          <span class="item-name">Caveman savings</span>
-          <span class="badge warn">~${fmtTok(active.cavemanSavedTokens || 0)} tok</span>
+      <div class="cost-meta-rows">
+        <div class="item-row">
+          <span class="item-name">Tokens (${periodLabel})</span>
+          <span class="item-tok mono">${fmtTok(active.totalTokens)} (${fmtTok(active.inputTokens)} in · ${fmtTok(active.cachedTokens)} cache · ${fmtTok(active.outputTokens)} out)</span>
         </div>
-        <div class="item-right"><span class="caveman-cost-val num">~${esc(fmtUsd(active.cavemanSavedUsd || 0))}</span></div>
-      </div>` : ''}
-      ${modelRows ? `<div class="total-cost-subhead">By model (${periodLabel})</div>${modelRows}` : ''}
-      <div class="caveman-note">API-equivalent rates (pricing.json) · Stored locally in SQLite</div>
+        <div class="item-row">
+          <span class="item-name">${isQuota ? 'API-equivalent total' : 'Quota equivalent'}</span>
+          <span class="item-tok mono">${esc(fmtAltUnit(active.totalCostUsd))}</span>
+        </div>
+        ${(active.cavemanSavedUsd || 0) > 0 || (active.cavemanSavedTokens || 0) > 0 ? `
+        <div class="item-row">
+          <span class="item-name">Caveman savings</span>
+          <span class="caveman-cost-val mono">~${fmtTok(active.cavemanSavedTokens || 0)} tok · ~${esc(fmtCostOrQuota(active.cavemanSavedUsd || 0))}</span>
+        </div>` : ''}
+      </div>
+      ${modelAccordions ? `<div class="accordions">${modelAccordions}</div>` : ''}
+      <div class="cost-note">Plan: ${esc(plan.label)} (${esc(plan.tag)}) · Local SQLite history</div>
     `;
     return true;
+  }
+
+  function renderToolsQuick(snap) {
+    const box = $('body-tools-quick');
+    if (!box) return;
+    const d = snap?.details || {};
+    const rows = [];
+
+    const heavy = (d.heavyToolCalls || []).slice(0, 6);
+    if (heavy.length > 0) {
+      rows.push(`<div class="group-head">Heaviest tool calls (${d.totalToolCalls || heavy.length} total)</div>`);
+      for (const t of heavy) {
+        rows.push(`
+          <div class="item-row clickable" data-target="sec-tools" role="button" tabindex="0">
+            <span class="item-main"><span class="item-name">${esc(t.name)}</span></span>
+            <span class="item-right"><span class="item-tok mono">${fmtTok(t.tokens)}</span></span>
+          </div>
+        `);
+      }
+    }
+
+    const activeSkills = (d.skills || []).filter((s) => s.loaded || s.tokens > 0).slice(0, 5);
+    if (activeSkills.length > 0) {
+      rows.push(`<div class="group-head">Active skills (${activeSkills.length})</div>`);
+      for (const s of activeSkills) {
+        rows.push(`
+          <div class="item-row clickable" data-target="sec-skills" role="button" tabindex="0">
+            <span class="item-main"><span class="item-name">${esc(s.name)}</span></span>
+            <span class="item-right"><span class="item-tok mono">${fmtTok(s.tokens)}</span></span>
+          </div>
+        `);
+      }
+    }
+
+    const cm = snap?.caveman;
+    if (cm && cm.active) {
+      const cmUsd = computeCavemanUsdSavings(snap);
+      rows.push(`<div class="group-head">Caveman mode</div>`);
+      rows.push(`
+        <div class="item-row clickable" data-target="sec-caveman" role="button" tabindex="0">
+          <span class="item-main"><span class="item-name">${esc(cm.mode || 'Active')}</span></span>
+          <span class="item-right"><span class="caveman-cost-val mono">~${fmtTok(cm.grossSavedTokens || 0)} tok · ${esc(fmtUsd(cmUsd.grossSavedUsd))}</span></span>
+        </div>
+      `);
+    }
+
+    box.innerHTML = rows.length > 0
+      ? rows.join('')
+      : '<div class="cost-note">No tool calls or active skills recorded yet.</div>';
   }
 
   function computeCavemanUsdSavings(snap) {
@@ -1234,39 +1423,26 @@
     $('panel').classList.remove('hidden');
     renderLiveQuota(snap);
 
-    $('used-pct').textContent = `${snap.usedPercent}% used`;
+    $('used-pct').textContent = `${snap.usedPercent}%`;
     $('used-tok').textContent = fmtTok(snap.usedTokens);
-
-    const sessionCost = Number(snap.cost?.totalUsd) ||
-      (snap.details?.modelUsage || []).reduce((acc, m) => acc + (Number(m.costUsd) || 0), 0);
-    const usagePill = $('session-usage-pill');
-    const hasUsage = sessionCost > 0;
-    if (usagePill) {
-      if (hasUsage) {
-        usagePill.classList.remove('hidden');
-        usagePill.textContent = `Session · ${fmtUsd(sessionCost)}`;
-        usagePill.title = `This conversation: ${fmtUsd(sessionCost)} API-equivalent cost`;
-      } else {
-        usagePill.textContent = '';
-        usagePill.classList.add('hidden');
-      }
-    }
 
     const cpCount = snap.compaction?.count || 0;
     const cpSaved = snap.compaction?.totalSavedTokens || 0;
     const cpPill = $('checkpoint-pill');
     const hasCp = cpCount > 0;
-    if (hasCp) {
-      cpPill.textContent = `${cpCount} ${cpCount === 1 ? 'compaction' : 'compactions'} · ${fmtTok(cpSaved)} saved`;
-      cpPill.classList.remove('hidden');
-    } else {
-      cpPill.textContent = '';
-      cpPill.classList.add('hidden');
+    if (cpPill) {
+      if (hasCp) {
+        cpPill.textContent = `${cpCount} ${cpCount === 1 ? 'compaction' : 'compactions'} · ${fmtTok(cpSaved)} saved`;
+        cpPill.classList.remove('hidden');
+      } else {
+        cpPill.textContent = '';
+        cpPill.classList.add('hidden');
+      }
     }
 
     const metaStrip = $('meta-strip');
     if (metaStrip) {
-      metaStrip.classList.toggle('hidden', !hasCp && !hasUsage);
+      metaStrip.classList.toggle('hidden', !hasCp);
     }
 
     $('limit-tok').textContent = fmtLimit(snap.contextLimit);
@@ -1279,9 +1455,11 @@
       ratioGroup.title = `${modelName} · ${maxExact} Antigravity limit${rawNote}`;
     }
 
+    setMainTab(state.mainTab);
     renderVisuals(snap);
     renderTopEfficiency(snap);
     renderCategoryRows(snap);
+    renderToolsQuick(snap);
     renderDetails(snap);
   }
 
@@ -1360,6 +1538,62 @@
   });
 
   document.addEventListener('click', (e) => {
+    const tabBtn = e.target.closest('[data-main-tab]');
+    if (tabBtn) {
+      setMainTab(tabBtn.dataset.mainTab);
+      return;
+    }
+    const planToggle = e.target.closest('[data-toggle-plan-picker]');
+    if (planToggle) {
+      e.stopPropagation();
+      state.planPickerOpen = !state.planPickerOpen;
+      if (state.snap) renderLiveQuota(state.snap);
+      return;
+    }
+    const setPlanBtn = e.target.closest('[data-set-plan]');
+    if (setPlanBtn) {
+      e.stopPropagation();
+      state.planMode = setPlanBtn.dataset.setPlan;
+      state.planPickerOpen = false;
+      try {
+        localStorage.setItem('context_panel_plan_mode', state.planMode);
+      } catch {}
+      if (state.snap) {
+        renderLiveQuota(state.snap);
+        renderTopEfficiency(state.snap);
+        renderTotalCost(state.snap);
+      }
+      return;
+    }
+    const applyCustomBtn = e.target.closest('[data-apply-custom-plan]');
+    if (applyCustomBtn) {
+      e.stopPropagation();
+      const input = $('custom-weekly-input');
+      const val = Math.max(5, Number(input?.value) || state.customWeeklyUsd);
+      state.customWeeklyUsd = val;
+      state.planMode = 'custom';
+      state.planPickerOpen = false;
+      try {
+        localStorage.setItem('context_panel_plan_mode', 'custom');
+        localStorage.setItem('context_panel_custom_weekly', String(val));
+      } catch {}
+      if (state.snap) {
+        renderLiveQuota(state.snap);
+        renderTopEfficiency(state.snap);
+        renderTotalCost(state.snap);
+      }
+      return;
+    }
+    const toggleAllAcc = e.target.closest('#toggle-all-acc');
+    if (toggleAllAcc) {
+      const expand = toggleAllAcc.getAttribute('aria-expanded') !== 'true';
+      document.querySelectorAll('#accordions > details.acc:not(.hidden)').forEach((d) => {
+        d.open = expand;
+      });
+      toggleAllAcc.setAttribute('aria-expanded', String(expand));
+      toggleAllAcc.textContent = expand ? 'Collapse all' : 'Expand all';
+      return;
+    }
     const refreshLq = e.target.closest('[data-refresh-live-quota]');
     if (refreshLq) {
       e.stopPropagation();
@@ -1371,12 +1605,18 @@
           const res = await f('/api/live-quota?refresh=1');
           const payload = await res.json();
           if (payload?.liveQuota && state.snap) {
-            state.snap = { ...state.snap, liveQuota: payload.liveQuota };
+            state.snap = {
+              ...state.snap,
+              liveQuota: payload.liveQuota,
+              quotaCalibration: payload.quotaCalibration || state.snap.quotaCalibration,
+            };
             renderLiveQuota(state.snap);
+            renderTopEfficiency(state.snap);
+            renderTotalCost(state.snap);
           }
         } catch {
           refreshLq.disabled = false;
-          refreshLq.textContent = '↻ Refresh';
+          refreshLq.textContent = '↻';
         }
       })();
       return;
@@ -1406,6 +1646,15 @@
       state.costRange = ['session', '30d', 'all'].includes(next) ? next : 'session';
       try {
         localStorage.setItem('context_panel_cost_range', state.costRange);
+      } catch {}
+      if (state.snap) renderTotalCost(state.snap);
+      return;
+    }
+    const unitBtn = e.target.closest('[data-cost-unit]');
+    if (unitBtn) {
+      state.costUnit = unitBtn.dataset.costUnit === 'quota' ? 'quota' : 'usd';
+      try {
+        localStorage.setItem('context_panel_cost_unit', state.costUnit);
       } catch {}
       if (state.snap) renderTotalCost(state.snap);
       return;
