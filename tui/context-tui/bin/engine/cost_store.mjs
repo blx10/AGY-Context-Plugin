@@ -67,6 +67,38 @@ export class CostStore {
       this.db.exec('ALTER TABLE sessions ADD COLUMN caveman_saved_usd REAL NOT NULL DEFAULT 0');
     }
 
+    // Drop legacy manual-quota table and columns from older versions
+    let schemaCleaned = false;
+    const hasLegacyQuotaTable = this.db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'quota_checkpoints'")
+      .get();
+    if (hasLegacyQuotaTable) {
+      this.db.exec('DROP TABLE IF EXISTS quota_checkpoints');
+      schemaCleaned = true;
+    }
+    const legacyQuotaCols = [
+      'quota_plan_id',
+      'quota_start_5h_pct',
+      'quota_start_w_pct',
+      'quota_end_5h_pct',
+      'quota_end_w_pct',
+      'quota_start_at',
+      'quota_end_at',
+    ];
+    for (const col of legacyQuotaCols) {
+      if (cols.has(col)) {
+        try {
+          this.db.exec(`ALTER TABLE sessions DROP COLUMN ${col}`);
+          schemaCleaned = true;
+        } catch {}
+      }
+    }
+    if (schemaCleaned) {
+      try {
+        this.db.exec('VACUUM');
+      } catch {}
+    }
+
     this._stmtGetSig = this.db.prepare(
       'SELECT transcript_mtime, transcript_size, pricing_version FROM sessions WHERE conversation_id = ?'
     );

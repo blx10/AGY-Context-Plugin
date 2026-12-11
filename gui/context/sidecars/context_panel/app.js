@@ -467,18 +467,20 @@
       const b5h = buckets.find((b) => b.window === '5h');
       const bW = buckets.find((b) => b.window === 'weekly');
       const ordered = [
-        b5h ? { label: '5h left', bucket: b5h } : null,
-        bW ? { label: 'Weekly left', bucket: bW } : null,
+        b5h ? { label: '5h', bucket: b5h } : null,
+        bW ? { label: 'wk', bucket: bW } : null,
       ].filter(Boolean);
 
-      const shortName = g.name.replace(/\s+models?$/i, '');
+      const shortName = g.name
+        .replace(/\s+models?$/i, '')
+        .replace(/\s+and\s+/i, '/');
       const rowsHtml = ordered.map(({ label, bucket }) => {
         const pct = Math.max(0, Math.min(100, Number(bucket.remainingPct) || 0));
         const tone = quotaTone(pct);
         const reset = fmtResetShort(bucket.resetTime);
         const title = `${bucket.description || bucket.name}${reset ? ` · Resets ${reset}` : ''}`;
         return `
-          <div class="lq-row" title="${esc(title)}">
+          <div class="lq-metric" title="${esc(title)}">
             <div class="lq-row-top">
               <span>${esc(label)}</span>
               <span class="lq-pct num tone-${tone}">${pct.toFixed(0)}%</span>
@@ -491,7 +493,7 @@
       return `
         <div class="lq-card" title="${esc(g.description || g.name)}">
           <span class="lq-name">${esc(shortName)}</span>
-          ${rowsHtml}
+          <div class="lq-metrics">${rowsHtml}</div>
         </div>
       `;
     }).join('');
@@ -503,7 +505,7 @@
           <span class="live-quota-dot"></span>
           <span>Live quota${fetchedLabel ? ` · ${esc(fetchedLabel)}` : ''}</span>
         </span>
-        <button type="button" class="live-quota-refresh" data-refresh-live-quota title="Refresh live quota from agy usage">↻ Refresh</button>
+        <button type="button" class="live-quota-refresh" data-refresh-live-quota title="Refresh live quota from agy usage">↻</button>
       </div>
       <div class="live-quota-grid">${cardsHtml}</div>
     `;

@@ -143,16 +143,24 @@ function writeDiskLiveQuotaCache(entry) {
 }
 
 function resolveAgyBin() {
+  const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
   const candidates = [
     process.env.AGY_BIN,
-    '/opt/homebrew/bin/agy',
-    '/usr/local/bin/agy',
-    join(homedir(), '.local', 'bin', 'agy'),
+    ...(process.platform === 'win32'
+      ? [
+          join(localAppData, 'agy', 'bin', 'agy.exe'),
+          join(homedir(), '.local', 'bin', 'agy.exe'),
+        ]
+      : [
+          '/opt/homebrew/bin/agy',
+          '/usr/local/bin/agy',
+          join(homedir(), '.local', 'bin', 'agy'),
+        ]),
   ].filter(Boolean);
   for (const p of candidates) {
     if (existsSync(p)) return p;
   }
-  return 'agy';
+  return process.platform === 'win32' ? 'agy.exe' : 'agy';
 }
 
 export function parseAgyUsageJson(stdout) {

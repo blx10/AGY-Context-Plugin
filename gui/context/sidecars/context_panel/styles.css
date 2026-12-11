@@ -1015,14 +1015,14 @@ button { cursor: pointer; }
 .live-quota-strip {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 .live-quota-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--cx-fg-muted);
 }
 .live-quota-title {
@@ -1033,8 +1033,8 @@ button { cursor: pointer; }
   color: var(--cx-fg-2);
 }
 .live-quota-dot {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: #10b981;
   flex-shrink: 0;
@@ -1043,9 +1043,10 @@ button { cursor: pointer; }
   border: 1px solid var(--cx-border);
   background: var(--cx-fill);
   color: var(--cx-fg-muted);
-  border-radius: 5px;
-  padding: 1px 6px;
-  font-size: 10px;
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 10.5px;
+  line-height: 16px;
   cursor: pointer;
 }
 .live-quota-refresh:hover {
@@ -1054,39 +1055,48 @@ button { cursor: pointer; }
 .live-quota-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
 }
-@media (max-width: 340px) {
+@media (max-width: 220px) {
   .live-quota-grid { grid-template-columns: minmax(0, 1fr); }
 }
 .lq-card {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px 8px;
-  border-radius: 7px;
+  gap: 3px;
+  padding: 4px 6px;
+  border-radius: 6px;
   background: var(--cx-fill);
   border: 1px solid var(--cx-border);
   min-width: 0;
 }
 .lq-name {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
+  line-height: 1.2;
   color: var(--cx-fg-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.lq-row {
+.lq-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.lq-metric {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 .lq-row-top {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  font-size: 11px;
+  gap: 2px;
+  font-size: 10px;
+  line-height: 1.15;
   color: var(--cx-fg-muted);
 }
 .lq-pct {
@@ -1098,7 +1108,7 @@ button { cursor: pointer; }
 .lq-pct.tone-bad { color: #ef4444; }
 .lq-bar {
   width: 100%;
-  height: 4px;
+  height: 3px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--cx-fg) 10%, transparent);
   overflow: hidden;

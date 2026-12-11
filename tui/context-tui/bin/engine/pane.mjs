@@ -7,7 +7,8 @@
  *   2. zellij      (`ZELLIJ`)          -> right pane
  *   3. WezTerm     (`WEZTERM_PANE`)    -> right split pane
  *   4. Kitty       (`KITTY_WINDOW_ID`) -> right vsplit
- *   5. iTerm2      (macOS AppleScript) -> vertical split on current session
+ *   5. Windows Terminal (`WT_SESSION`) -> right vertical split pane
+ *   6. iTerm2      (macOS AppleScript) -> vertical split on current session
  */
 
 import { execFileSync } from 'node:child_process';
@@ -65,6 +66,17 @@ function openInKitty(cmdArgs) {
   return { ok: true, backend: 'kitty' };
 }
 
+function openInWindowsTerminal(cmdArgs) {
+  runExec('wt.exe', [
+    '-w', '0',
+    'split-pane', '-V',
+    '-s', '0.38',
+    '--title', PANE_TITLE,
+    '--', ...cmdArgs,
+  ]);
+  return { ok: true, backend: 'Windows Terminal' };
+}
+
 function openInITerm2(cmdStr) {
   const escaped = appleScriptString(`${cmdStr}; exit`);
   const script = `
@@ -95,6 +107,7 @@ export function openRightPane(scriptPath, opts) {
     if (env.ZELLIJ) return openInZellij(cmdArgs);
     if (env.WEZTERM_PANE) return openInWezterm(cmdArgs);
     if (env.KITTY_WINDOW_ID) return openInKitty(cmdArgs);
+    if (process.platform === 'win32' && env.WT_SESSION) return openInWindowsTerminal(cmdArgs);
 
     if (process.platform === 'darwin' && termProgram === 'iTerm.app') {
       return openInITerm2(cmdStr);
@@ -102,7 +115,7 @@ export function openRightPane(scriptPath, opts) {
 
     return {
       ok: false,
-      reason: `No in-window split pane support for ${termProgram || 'this terminal'} (supported: tmux, zellij, WezTerm, Kitty, iTerm2).`,
+      reason: `No in-window split pane support for ${termProgram || 'this terminal'} (supported: tmux, zellij, WezTerm, Kitty, Windows Terminal, iTerm2).`,
       cmdStr,
     };
   } catch (err) {
