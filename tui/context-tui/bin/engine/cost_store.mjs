@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { getSidecarDataDir } from './pricing.mjs';
 
 const ID_RE = /^[0-9a-f-]{8,}$/i;
-const STORE_SCHEMA_TAG = 'v2';
+const STORE_SCHEMA_TAG = 'v3';
 
 function sigVersion(pricingVersion) {
   return `${String(pricingVersion || '')}|${STORE_SCHEMA_TAG}`;
@@ -47,6 +47,7 @@ export class CostStore {
       CREATE TABLE IF NOT EXISTS session_models (
         conversation_id TEXT NOT NULL,
         model_id TEXT NOT NULL,
+        billing_mode TEXT NOT NULL DEFAULT 'quota',
         model_label TEXT NOT NULL,
         turns INTEGER NOT NULL DEFAULT 0,
         input_tokens INTEGER NOT NULL DEFAULT 0,
@@ -54,7 +55,12 @@ export class CostStore {
         output_tokens INTEGER NOT NULL DEFAULT 0,
         total_tokens INTEGER NOT NULL DEFAULT 0,
         cost_usd REAL NOT NULL DEFAULT 0,
-        PRIMARY KEY (conversation_id, model_id),
+        input_cost_usd REAL NOT NULL DEFAULT 0,
+        cached_cost_usd REAL NOT NULL DEFAULT 0,
+        output_cost_usd REAL NOT NULL DEFAULT 0,
+        caveman_saved_tokens INTEGER NOT NULL DEFAULT 0,
+        caveman_saved_usd REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY (conversation_id, model_id, billing_mode),
         FOREIGN KEY (conversation_id) REFERENCES sessions(conversation_id) ON DELETE CASCADE
       );
 
@@ -89,6 +95,60 @@ export class CostStore {
     }
     if (!cols.has('caveman_saved_usd')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN caveman_saved_usd REAL NOT NULL DEFAULT 0');
+    }
+
+    // Migrate session_models to composite PK (conversation_id, model_id, billing_mode) while preserving history
+    const modelCols = new Set(this.db.prepare('PRAGMA table_info(session_models)').all().map((r) => r.name));
+    if (!modelCols.has('billing_mode')) {
+      this.db.exec(`
+        BEGIN IMMEDIATE;
+        CREATE TABLE session_models_v3 (
+          conversation_id TEXT NOT NULL,
+          model_id TEXT NOT NULL,
+          billing_mode TEXT NOT NULL DEFAULT 'quota',
+          model_label TEXT NOT NULL,
+          turns INTEGER NOT NULL DEFAULT 0,
+          input_tokens INTEGER NOT NULL DEFAULT 0,
+          cached_tokens INTEGER NOT NULL DEFAULT 0,
+          output_tokens INTEGER NOT NULL DEFAULT 0,
+          total_tokens INTEGER NOT NULL DEFAULT 0,
+          cost_usd REAL NOT NULL DEFAULT 0,
+          input_cost_usd REAL NOT NULL DEFAULT 0,
+          cached_cost_usd REAL NOT NULL DEFAULT 0,
+          output_cost_usd REAL NOT NULL DEFAULT 0,
+          caveman_saved_tokens INTEGER NOT NULL DEFAULT 0,
+          caveman_saved_usd REAL NOT NULL DEFAULT 0,
+          PRIMARY KEY (conversation_id, model_id, billing_mode),
+          FOREIGN KEY (conversation_id) REFERENCES sessions(conversation_id) ON DELETE CASCADE
+        );
+        INSERT INTO session_models_v3 (
+          conversation_id, model_id, billing_mode, model_label, turns,
+          input_tokens, cached_tokens, output_tokens, total_tokens, cost_usd
+        )
+        SELECT
+          conversation_id, model_id, 'quota', model_label, turns,
+          input_tokens, cached_tokens, output_tokens, total_tokens, cost_usd
+        FROM session_models;
+        DROP TABLE session_models;
+        ALTER TABLE session_models_v3 RENAME TO session_models;
+        CREATE INDEX IF NOT EXISTS idx_session_models_billing
+          ON session_models (billing_mode, conversation_id);
+        COMMIT;
+      `);
+    } else {
+      const extraModelCols = [
+        ['input_cost_usd', 'REAL NOT NULL DEFAULT 0'],
+        ['cached_cost_usd', 'REAL NOT NULL DEFAULT 0'],
+        ['output_cost_usd', 'REAL NOT NULL DEFAULT 0'],
+        ['caveman_saved_tokens', 'INTEGER NOT NULL DEFAULT 0'],
+        ['caveman_saved_usd', 'REAL NOT NULL DEFAULT 0'],
+      ];
+      for (const [col, def] of extraModelCols) {
+        if (!modelCols.has(col)) {
+          this.db.exec(`ALTER TABLE session_models ADD COLUMN ${col} ${def}`);
+        }
+      }
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_session_models_billing ON session_models (billing_mode, conversation_id)');
     }
 
     // Drop legacy manual-quota table and columns from older versions
@@ -158,23 +218,25 @@ export class CostStore {
     this._stmtDeleteModels = this.db.prepare('DELETE FROM session_models WHERE conversation_id = ?');
     this._stmtInsertModel = this.db.prepare(`
       INSERT INTO session_models (
-        conversation_id, model_id, model_label, turns,
-        input_tokens, cached_tokens, output_tokens, total_tokens, cost_usd
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        conversation_id, model_id, billing_mode, model_label, turns,
+        input_tokens, cached_tokens, output_tokens, total_tokens, cost_usd,
+        input_cost_usd, cached_cost_usd, output_cost_usd,
+        caveman_saved_tokens, caveman_saved_usd
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    const summaryCols = `
-      COUNT(*) AS session_count,
-      COALESCE(SUM(turns), 0) AS total_turns,
-      COALESCE(SUM(input_tokens), 0) AS input_tokens,
-      COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-      COALESCE(SUM(output_tokens), 0) AS output_tokens,
-      COALESCE(SUM(total_tokens), 0) AS total_tokens,
-      COALESCE(SUM(cost_usd), 0) AS total_cost_usd,
-      COALESCE(SUM(input_cost_usd), 0) AS input_cost_usd,
-      COALESCE(SUM(cached_cost_usd), 0) AS cached_cost_usd,
-      COALESCE(SUM(output_cost_usd), 0) AS output_cost_usd,
-      COALESCE(SUM(caveman_saved_tokens), 0) AS caveman_saved_tokens,
-      COALESCE(SUM(caveman_saved_usd), 0) AS caveman_saved_usd
+    const modelSummaryCols = `
+      COUNT(DISTINCT m.conversation_id) AS session_count,
+      COALESCE(SUM(m.turns), 0) AS total_turns,
+      COALESCE(SUM(m.input_tokens), 0) AS input_tokens,
+      COALESCE(SUM(m.cached_tokens), 0) AS cached_tokens,
+      COALESCE(SUM(m.output_tokens), 0) AS output_tokens,
+      COALESCE(SUM(m.total_tokens), 0) AS total_tokens,
+      COALESCE(SUM(m.cost_usd), 0) AS total_cost_usd,
+      COALESCE(SUM(m.input_cost_usd), 0) AS input_cost_usd,
+      COALESCE(SUM(m.cached_cost_usd), 0) AS cached_cost_usd,
+      COALESCE(SUM(m.output_cost_usd), 0) AS output_cost_usd,
+      COALESCE(SUM(m.caveman_saved_tokens), 0) AS caveman_saved_tokens,
+      COALESCE(SUM(m.caveman_saved_usd), 0) AS caveman_saved_usd
     `;
     const sinceFilter = (prefix = '') => `
       (CASE
@@ -184,17 +246,18 @@ export class CostStore {
       END)
     `;
 
-    this._stmtSummary = this.db.prepare(`
-      SELECT ${summaryCols}
-      FROM sessions
-      WHERE turns > 0
+    this._stmtSummaryByMode = this.db.prepare(`
+      SELECT ${modelSummaryCols}
+      FROM session_models m
+      WHERE m.turns > 0 AND m.billing_mode = ?
     `);
-    this._stmtSummarySince = this.db.prepare(`
-      SELECT ${summaryCols}
-      FROM sessions
-      WHERE turns > 0 AND ${sinceFilter()}
+    this._stmtSummaryByModeSince = this.db.prepare(`
+      SELECT ${modelSummaryCols}
+      FROM session_models m
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = ? AND ${sinceFilter('s.')}
     `);
-    this._stmtByModel = this.db.prepare(`
+    this._stmtByModelByMode = this.db.prepare(`
       SELECT
         model_id AS id,
         MAX(model_label) AS label,
@@ -206,11 +269,11 @@ export class CostStore {
         COALESCE(SUM(total_tokens), 0) AS total_tokens,
         COALESCE(SUM(cost_usd), 0) AS cost_usd
       FROM session_models
-      WHERE turns > 0
+      WHERE turns > 0 AND billing_mode = ?
       GROUP BY model_id
       ORDER BY cost_usd DESC, total_tokens DESC
     `);
-    this._stmtByModelSince = this.db.prepare(`
+    this._stmtByModelByModeSince = this.db.prepare(`
       SELECT
         m.model_id AS id,
         MAX(m.model_label) AS label,
@@ -223,7 +286,7 @@ export class CostStore {
         COALESCE(SUM(m.cost_usd), 0) AS cost_usd
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND ${sinceFilter('s.')}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = ? AND ${sinceFilter('s.')}
       GROUP BY m.model_id
       ORDER BY cost_usd DESC, total_tokens DESC
     `);
@@ -231,20 +294,20 @@ export class CostStore {
       SELECT COALESCE(SUM(m.cost_usd), 0) AS cost_usd
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND ${sinceFilter('s.')}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${sinceFilter('s.')}
     `);
     this._stmtGroupCostSince3p = this.db.prepare(`
       SELECT COALESCE(SUM(m.cost_usd), 0) AS cost_usd
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND ${sinceFilter('s.')}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${sinceFilter('s.')}
         AND (LOWER(m.model_id) LIKE 'claude%' OR LOWER(m.model_id) LIKE 'gpt%' OR LOWER(m.model_id) LIKE 'o1%' OR LOWER(m.model_id) LIKE 'o3%' OR LOWER(m.model_id) LIKE 'o4%')
     `);
     this._stmtGroupCostSinceGemini = this.db.prepare(`
       SELECT COALESCE(SUM(m.cost_usd), 0) AS cost_usd
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND ${sinceFilter('s.')}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${sinceFilter('s.')}
         AND NOT (LOWER(m.model_id) LIKE 'claude%' OR LOWER(m.model_id) LIKE 'gpt%' OR LOWER(m.model_id) LIKE 'o1%' OR LOWER(m.model_id) LIKE 'o3%' OR LOWER(m.model_id) LIKE 'o4%')
     `);
 
@@ -269,19 +332,19 @@ export class CostStore {
       SELECT ${groupUsageCols}
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND ${betweenFilter}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${betweenFilter}
     `);
     this._stmtGroupUsageBetween3p = this.db.prepare(`
       SELECT ${groupUsageCols}
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND ${betweenFilter} AND ${is3pExpr}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${betweenFilter} AND ${is3pExpr}
     `);
     this._stmtGroupUsageBetweenGemini = this.db.prepare(`
       SELECT ${groupUsageCols}
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND ${betweenFilter} AND NOT ${is3pExpr}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${betweenFilter} AND NOT ${is3pExpr}
     `);
 
     this._stmtUpsertQuotaCycle = this.db.prepare(`
@@ -395,16 +458,23 @@ export class CostStore {
       this._stmtDeleteModels.run(conversationId);
       for (const m of models) {
         if (!m || !m.id || (Number(m.turns) || 0) <= 0) continue;
+        const billingMode = m.billingMode === 'payg' ? 'payg' : 'quota';
         this._stmtInsertModel.run(
           conversationId,
           String(m.id),
+          billingMode,
           String(m.label || m.id),
           Number(m.turns) || 0,
           Number(m.inputTokens) || 0,
           Number(m.cachedTokens) || 0,
           Number(m.outputTokens) || 0,
           Number(m.totalTokens) || 0,
-          Number(m.costUsd) || 0
+          Number(m.costUsd) || 0,
+          Number(m.inputCostUsd) || 0,
+          Number(m.cachedCostUsd) || 0,
+          Number(m.outputCostUsd) || 0,
+          Math.max(0, Math.round(Number(m.cavemanSavedTokens) || 0)),
+          Math.max(0, Number(m.cavemanSavedUsd) || 0)
         );
       }
       this.db.exec('COMMIT');
@@ -518,28 +588,38 @@ export class CostStore {
     };
   }
 
-  /**
-   * Aggregate total historical tokens and costs across all-time and last-30-days windows.
-   */
-  getTotalUsageSummary(currency = 'USD') {
+  _getBillingUsageSummary(billingMode, currency = 'USD') {
+    const mode = billingMode === 'payg' ? 'payg' : 'quota';
     const allTime = this._buildPeriodSummary(
-      this._stmtSummary.get(),
-      this._stmtByModel.all(),
+      this._stmtSummaryByMode.get(mode),
+      this._stmtByModelByMode.all(mode),
       currency
     );
     const cutoffMs = Date.now() - 30 * 86400 * 1000;
     const cutoffIso = new Date(cutoffMs).toISOString();
     const last30Days = this._buildPeriodSummary(
-      this._stmtSummarySince.get(cutoffIso, cutoffMs),
-      this._stmtByModelSince.all(cutoffIso, cutoffMs),
+      this._stmtSummaryByModeSince.get(mode, cutoffIso, cutoffMs),
+      this._stmtByModelByModeSince.all(mode, cutoffIso, cutoffMs),
       currency,
       30
     );
-
     return {
       ...allTime,
       allTime,
       last30Days,
+    };
+  }
+
+  /**
+   * Aggregate historical tokens and costs separately for Quota plan (`allTime`/`last30Days`)
+   * and Pay-As-You-Go API (`payg.allTime`/`payg.last30Days`) so PAYG never pollutes quota stats.
+   */
+  getTotalUsageSummary(currency = 'USD') {
+    const quota = this._getBillingUsageSummary('quota', currency);
+    const payg = this._getBillingUsageSummary('payg', currency);
+    return {
+      ...quota,
+      payg,
     };
   }
 

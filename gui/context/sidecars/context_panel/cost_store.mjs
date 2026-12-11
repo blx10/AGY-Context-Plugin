@@ -63,8 +63,6 @@ export class CostStore {
         PRIMARY KEY (conversation_id, model_id, billing_mode),
         FOREIGN KEY (conversation_id) REFERENCES sessions(conversation_id) ON DELETE CASCADE
       );
-      CREATE INDEX IF NOT EXISTS idx_session_models_billing
-        ON session_models (billing_mode, conversation_id);
 
       CREATE TABLE IF NOT EXISTS quota_cycles (
         group_kind TEXT NOT NULL,

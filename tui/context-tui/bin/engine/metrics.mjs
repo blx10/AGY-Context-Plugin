@@ -209,8 +209,9 @@ export function fetchLiveQuota(force = false, timeoutMs = 8000) {
 
   const bin = resolveAgyBin();
   liveQuotaInFlight = new Promise((resolve) => {
-    execFile(bin, ['usage', '--json'], { timeout: timeoutMs, maxBuffer: 512 * 1024 }, (err, stdout) => {
+    execFile(bin, ['usage', '--json'], { timeout: timeoutMs, maxBuffer: 512 * 1024 }, (err, stdout, stderr) => {
       liveQuotaInFlight = null;
+      const combinedErr = `${stdout || ''} ${stderr || ''} ${err?.message || ''}`;
       if (!err && stdout) {
         try {
           const parsed = parseAgyUsageJson(stdout);
@@ -220,10 +221,20 @@ export function fetchLiveQuota(force = false, timeoutMs = 8000) {
             resolve(parsed);
             return;
           }
+          if (/no quota summary is available/i.test(combinedErr)) {
+            liveQuotaCache = { data: null, fetchedAtMs: Date.now(), error: 'no_quota_summary' };
+            resolve(null);
+            return;
+          }
         } catch (parseErr) {
           liveQuotaCache.error = String(parseErr?.message || 'parse_error');
         }
       } else {
+        if (/no quota summary is available/i.test(combinedErr)) {
+          liveQuotaCache = { data: null, fetchedAtMs: Date.now(), error: 'no_quota_summary' };
+          resolve(null);
+          return;
+        }
         liveQuotaCache.error = String(err?.message || 'agy_usage_failed');
       }
       resolve(liveQuotaCache.data);
@@ -267,8 +278,11 @@ export function computeCavemanUsdSavings(snap) {
   return { grossSavedUsd, overheadUsd, netSavedUsd, outRatePer1M };
 }
 
-export function buildSessionCostSummary(snap) {
-  const models = snap?.details?.modelUsage || [];
+export function buildSessionCostSummary(snap, billingFilter = 'all') {
+  const allModels = snap?.details?.modelUsage || [];
+  const models = billingFilter === 'quota' || billingFilter === 'payg'
+    ? allModels.filter((m) => (m.billingMode === 'payg' ? 'payg' : 'quota') === billingFilter)
+    : allModels;
   let turns = 0;
   let inputTokens = 0;
   let cachedTokens = 0;
@@ -289,12 +303,21 @@ export function buildSessionCostSummary(snap) {
     cachedCostUsd += Number(m.cachedCostUsd) || 0;
     outputCostUsd += Number(m.outputCostUsd) || 0;
   }
-  if (snap?.cost?.totalUsd > 0) totalCostUsd = snap.cost.totalUsd;
+  if (billingFilter === 'all' && snap?.cost?.totalUsd > 0) totalCostUsd = snap.cost.totalUsd;
   const cm = snap?.caveman;
   const cmUsd = computeCavemanUsdSavings(snap);
+  const totalAllOut = allModels.reduce((acc, m) => acc + (Number(m.outputTokens) || 0), 0);
+  const totalAllTurns = allModels.reduce((acc, m) => acc + (Number(m.turns) || 0), 0);
+  const cmShare = billingFilter === 'all'
+    ? 1
+    : totalAllOut > 0
+      ? outputTokens / totalAllOut
+      : totalAllTurns > 0
+        ? turns / totalAllTurns
+        : 0;
   return {
-    sessionCount: 1,
-    totalTurns: turns || Number(snap?.plannerTurnCount) || 0,
+    sessionCount: turns > 0 ? 1 : 0,
+    totalTurns: turns || (billingFilter === 'all' ? Number(snap?.plannerTurnCount) || 0 : 0),
     inputTokens,
     cachedTokens,
     outputTokens,
@@ -303,8 +326,8 @@ export function buildSessionCostSummary(snap) {
     inputCostUsd,
     cachedCostUsd,
     outputCostUsd,
-    cavemanSavedTokens: cm?.active ? (cm.grossSavedTokens || 0) : 0,
-    cavemanSavedUsd: cm?.active ? (cmUsd.grossSavedUsd || 0) : 0,
+    cavemanSavedTokens: cm?.active ? Math.round((cm.grossSavedTokens || 0) * cmShare) : 0,
+    cavemanSavedUsd: cm?.active ? (cmUsd.grossSavedUsd || 0) * cmShare : 0,
     byModel: models.map((m) => ({ ...m, sessions: 1 })),
   };
 }
@@ -614,7 +637,9 @@ export async function loadContextSnapshot({
   const quotaHistory = costStore.getQuotaEfficiencyHistory(16);
   const efficiency = computeEfficiencyAndGuidance(snap);
   const guidanceHistory = recordGuidanceHistory(snap, efficiency.tips);
-  const sessionCostSummary = buildSessionCostSummary(snap);
+  const sessionCostSummary = buildSessionCostSummary(snap, 'all');
+  const sessionQuotaCostSummary = buildSessionCostSummary(snap, 'quota');
+  const sessionPaygCostSummary = buildSessionCostSummary(snap, 'payg');
   const cavemanUsd = computeCavemanUsdSavings(snap);
 
   return {
@@ -622,9 +647,12 @@ export async function loadContextSnapshot({
     source: detectSourceFromAppData(appData),
     totalCost,
     liveQuota,
+    quotaHistory,
     efficiency,
     guidanceHistory,
     sessionCostSummary,
+    sessionQuotaCostSummary,
+    sessionPaygCostSummary,
     cavemanUsd,
   };
 }

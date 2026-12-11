@@ -379,7 +379,8 @@ function renderDrillDownSections(snap, width, S, state) {
       for (const m of modelUsage) {
         const pct = Math.min(100, Math.max(0, Number(m.tokenPercent) || 0));
         const subTag = m.subagentTurns > 0 ? S.gray(` [${m.subagentTurns} sub]`) : '';
-        const left = `  ${S.bold(m.label)} ${S.gray(`(${m.turns}t)`)}${subTag}`;
+        const paygTag = m.billingMode === 'payg' ? S.cyan(' [API]') : '';
+        const left = `  ${S.bold(m.label)}${paygTag} ${S.gray(`(${m.turns}t)`)}${subTag}`;
         const right = `${fmtTok(m.totalTokens)} (${pct}%)  ${S.green(fmtUsd(m.costUsd))}`;
         lines.push(rowSplit(left, right, width));
         const bar = progressBar(pct, barW, 'good', S);
@@ -389,29 +390,47 @@ function renderDrillDownSections(snap, width, S, state) {
     }
   }
 
-  // [2] Total cost (This conv / 30 days / All time)
+  // [2] Total cost (Quota plan vs API PAYG · This conv / 30 days / All time)
   const tc = snap.totalCost;
-  const sessionSum = snap.sessionCostSummary;
-  const hasSession = sessionSum && (sessionSum.totalTokens > 0 || sessionSum.totalTurns > 0);
-  if (hasSession || (tc && (tc.sessionCount > 0 || tc.totalTokens > 0))) {
+  const paygTc = tc?.payg || null;
+  const activeBilling = state.costBilling === 'quota' || state.costBilling === 'payg'
+    ? state.costBilling
+    : (snap.billing?.latestMode === 'payg' ? 'payg' : 'quota');
+  const isPayg = activeBilling === 'payg';
+  const quotaSessionSum = snap.sessionQuotaCostSummary || snap.sessionCostSummary;
+  const paygSessionSum = snap.sessionPaygCostSummary || { totalTurns: 0, totalTokens: 0, totalCostUsd: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, inputCostUsd: 0, cachedCostUsd: 0, outputCostUsd: 0, byModel: [] };
+  const sessionSum = isPayg ? paygSessionSum : quotaSessionSum;
+
+  const hasAny =
+    (quotaSessionSum && (quotaSessionSum.totalTokens > 0 || quotaSessionSum.totalTurns > 0)) ||
+    (paygSessionSum && (paygSessionSum.totalTokens > 0 || paygSessionSum.totalTurns > 0)) ||
+    (tc && (tc.sessionCount > 0 || tc.totalTokens > 0)) ||
+    (paygTc && (paygTc.sessionCount > 0 || paygTc.totalTokens > 0));
+
+  if (hasAny) {
     const isOpen = open.has('2');
-    const allTime = tc?.allTime || tc || sessionSum;
-    const last30 = tc?.last30Days || null;
+    const sourceTc = isPayg ? paygTc : tc;
+    const allTime = sourceTc?.allTime || sourceTc || sessionSum;
+    const last30 = sourceTc?.last30Days || null;
     const activeRange =
       state.costRange === 'all' ? 'all' : state.costRange === '30d' && last30 ? '30d' : 'session';
     const active = activeRange === 'all' ? allTime : activeRange === '30d' ? last30 : sessionSum;
 
+    const modeTag = isPayg ? S.cyan('API') : S.gray('Quota');
     const badge = last30
-      ? `Conv ${S.green(fmtUsd(sessionSum.totalCostUsd))} · 30d ${S.green(fmtUsd(last30.totalCostUsd))}`
-      : `Conv ${S.green(fmtUsd(sessionSum.totalCostUsd))} · All ${S.green(fmtUsd(allTime.totalCostUsd))}`;
+      ? `${modeTag} · Conv ${S.green(fmtUsd(sessionSum.totalCostUsd))} · 30d ${S.green(fmtUsd(last30.totalCostUsd))}`
+      : `${modeTag} · Conv ${S.green(fmtUsd(sessionSum.totalCostUsd))} · All ${S.green(fmtUsd(allTime.totalCostUsd))}`;
     lines.push(sectionHeader('2', 'Total cost', badge, isOpen, width, S));
 
     if (isOpen) {
-      const tab = (id, label) =>
-        activeRange === id
+      const tab = (activeVal, id, label) =>
+        activeVal === id
           ? (S.enabled ? S.inverse(` ${label} `) : `[${label}]`)
           : S.gray(` ${label} `);
-      lines.push(`  Period [p]: ${tab('session', 'This conv')} ${tab('30d', '30 days')} ${tab('all', 'All time')}`);
+      const paygAllUsd = Number(paygTc?.totalCostUsd) || paygSessionSum.totalCostUsd || 0;
+      const paygLbl = paygAllUsd > 0 ? `API (PAYG) ${fmtUsd(paygAllUsd)}` : 'API (PAYG)';
+      lines.push(`  Source [b]: ${tab(activeBilling, 'quota', 'Quota plan')} ${tab(activeBilling, 'payg', paygLbl)}`);
+      lines.push(`  Period [p]: ${tab(activeRange, 'session', 'This conv')} ${tab(activeRange, '30d', '30 days')} ${tab(activeRange, 'all', 'All time')}`);
 
       const periodPrompt = (active.inputTokens || 0) + (active.cachedTokens || 0);
       const cachePct = typeof active.cacheHitRatio === 'number'
@@ -705,10 +724,18 @@ export function renderFullLines(snap, options = {}) {
 
   // Meta pills (Session cost & Compactions)
   const metaPills = [];
-  const sessionCost =
-    Number(snap.cost?.totalUsd) ||
-    (snap.details?.modelUsage || []).reduce((acc, m) => acc + (Number(m.costUsd) || 0), 0);
-  if (sessionCost > 0) metaPills.push(`${S.green(`Session · ${fmtUsd(sessionCost)}`)}`);
+  const billing = snap.billing || {};
+  if ((billing.paygCostUsd || 0) > 0) {
+    metaPills.push(S.cyan(`API (PAYG) · ${fmtUsd(billing.paygCostUsd)}`));
+  }
+  if ((billing.quotaCostUsd || 0) > 0) {
+    metaPills.push(S.green(`Quota · ${fmtUsd(billing.quotaCostUsd)}`));
+  } else if (!(billing.paygCostUsd > 0)) {
+    const sessionCost =
+      Number(snap.cost?.totalUsd) ||
+      (snap.details?.modelUsage || []).reduce((acc, m) => acc + (Number(m.costUsd) || 0), 0);
+    if (sessionCost > 0) metaPills.push(`${S.green(`Session · ${fmtUsd(sessionCost)}`)}`);
+  }
   const cpCount = snap.compaction?.count || 0;
   if (cpCount > 0) {
     metaPills.push(

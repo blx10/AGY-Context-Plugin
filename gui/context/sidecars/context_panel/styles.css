@@ -887,6 +887,46 @@ details.acc:not([open])::details-content { block-size: 0; }
 }
 .badge.warn { color: var(--tone-warn); }
 .badge.good { color: var(--tone-good); }
+.badge.payg {
+  color: var(--cx-primary);
+  background: color-mix(in srgb, var(--cx-primary) 12%, var(--cx-surface-2));
+  border-color: color-mix(in srgb, var(--cx-primary) 35%, var(--cx-border));
+  font-weight: 600;
+}
+
+.payg-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--cx-primary);
+  background: color-mix(in srgb, var(--cx-primary) 13%, var(--cx-surface));
+  border: 1px solid color-mix(in srgb, var(--cx-primary) 35%, var(--cx-border));
+  white-space: nowrap;
+}
+.payg-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--cx-primary) 7%, var(--cx-surface));
+  border: 1px solid color-mix(in srgb, var(--cx-primary) 24%, var(--cx-border));
+}
+.payg-meta {
+  font-size: 0.75rem;
+  color: var(--cx-fg-2);
+  white-space: nowrap;
+}
+.cost-billing-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
 
 /* Model usage bar & Growth sparkline */
 .model-row {

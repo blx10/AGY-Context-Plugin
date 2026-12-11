@@ -30,6 +30,7 @@
 
   const savedCostRange = localStorage.getItem('context_panel_cost_range');
   const savedCostUnit = localStorage.getItem('context_panel_cost_unit');
+  const savedCostBilling = localStorage.getItem('context_panel_cost_billing');
   const savedMainTab = localStorage.getItem('context_panel_main_tab');
   const savedPlanMode = localStorage.getItem('context_panel_plan_mode');
   const savedCustomWeekly = Number(localStorage.getItem('context_panel_custom_weekly')) || 100;
@@ -51,6 +52,7 @@
     mainTab: ['breakdown', 'cost', 'tools', 'inspections'].includes(savedMainTab) ? savedMainTab : 'breakdown',
     costRange: ['session', '30d', 'all'].includes(savedCostRange) ? savedCostRange : 'session',
     costUnit: savedCostUnit === 'quota' ? 'quota' : 'usd',
+    costBilling: ['auto', 'quota', 'payg'].includes(savedCostBilling) ? savedCostBilling : 'auto',
     quotaHistGroup: savedQhGroup === '3p' ? '3p' : 'gemini',
     quotaHistWindow: savedQhWindow === '5h' ? '5h' : 'weekly',
     planMode: ['auto', 'free', 'pro', 'ultra', 'custom'].includes(savedPlanMode) ? savedPlanMode : 'auto',
@@ -631,6 +633,18 @@
       `
       : '';
 
+    const isPaygActive = snap?.billing?.latestMode === 'payg';
+    const paygTotal30d = Number(snap?.totalCost?.payg?.last30Days?.totalCostUsd) || 0;
+    const paygSessionUsd = Number(snap?.billing?.paygCostUsd) || 0;
+    const paygBannerHtml = isPaygActive && !cardsHtml
+      ? `
+        <div class="payg-banner" title="Pay-as-you-go API kullanımı kotalı plan istatistiklerinden ayrı tutulur">
+          <span class="payg-pill">API · Pay-as-you-go</span>
+          <span class="payg-meta mono">Conv ${esc(fmtUsd(paygSessionUsd))} · 30d ${esc(fmtUsd(paygTotal30d))}</span>
+        </div>
+      `
+      : '';
+
     strip.classList.remove('hidden');
     strip.innerHTML = `
       <div class="lq-top-bar">
@@ -639,12 +653,13 @@
             <span>Plan: ${esc(plan.label)}</span>
             <span class="plan-tag">(${esc(plan.tag)}) ▾</span>
           </button>
+          ${isPaygActive && cardsHtml ? '<span class="payg-pill">API · PAYG</span>' : ''}
           ${fetchedLabel ? `<span class="mono">${esc(fetchedLabel)}</span>` : ''}
         </div>
         <button type="button" class="lq-refresh-btn" data-refresh-live-quota title="Refresh live quota from agy usage">↻</button>
       </div>
       ${pickerHtml}
-      ${cardsHtml ? `<div class="quota-bar">${cardsHtml}</div>` : ''}
+      ${cardsHtml ? `<div class="quota-bar">${cardsHtml}</div>` : paygBannerHtml}
     `;
   }
 
@@ -674,10 +689,34 @@
       ? `~${estTurnsLeft} turns left`
       : `of ${limitLabel}`;
 
-    const sessionUsd = Number(snap.cost?.totalUsd) ||
-      (snap.details?.modelUsage || []).reduce((acc, m) => acc + (Number(m.costUsd) || 0), 0);
-    const sess5hStr = sessionUsd > 0 ? `~${fmtQuotaPct(sessionUsd, plan.fiveHourUsd, '5h')}` : '0% 5h';
-    const sessWkStr = sessionUsd > 0 ? `${fmtQuotaPct(sessionUsd, plan.weeklyUsd, 'wk')} · ${fmtUsd(sessionUsd)}` : '$0.00';
+    const billing = snap.billing || {};
+    const isPaygTile = billing.latestMode === 'payg' && (billing.paygTurns || 0) > 0;
+    const quotaSessionUsd = typeof billing.quotaCostUsd === 'number'
+      ? billing.quotaCostUsd
+      : (Number(snap.cost?.totalUsd) ||
+        (snap.details?.modelUsage || [])
+          .filter((m) => m.billingMode !== 'payg')
+          .reduce((acc, m) => acc + (Number(m.costUsd) || 0), 0));
+    const paygSessionUsd = Number(billing.paygCostUsd) || 0;
+    const sess5hStr = quotaSessionUsd > 0 ? `~${fmtQuotaPct(quotaSessionUsd, plan.fiveHourUsd, '5h')}` : '0% 5h';
+    const sessWkStr = quotaSessionUsd > 0 ? `${fmtQuotaPct(quotaSessionUsd, plan.weeklyUsd, 'wk')} · ${fmtUsd(quotaSessionUsd)}` : '$0.00';
+    const paygSubStr = billing.quotaTurns > 0
+      ? `${fmtTok(billing.paygTokens || 0)} · +${fmtUsd(quotaSessionUsd)} kota`
+      : `${fmtTok(billing.paygTokens || 0)} · ${billing.paygTurns || 0}t`;
+
+    const spendTileHtml = isPaygTile
+      ? `
+      <div class="mr-item" title="Pay-as-you-go API usage in this session (isolated from quota plan stats)">
+        <span class="mr-k">API (PAYG)</span>
+        <span class="mr-v mono tone-accent">${esc(fmtUsd(paygSessionUsd))}</span>
+        <span class="mr-s mono">${esc(paygSubStr)}</span>
+      </div>`
+      : `
+      <div class="mr-item" title="Estimated quota spent in this session based on ${esc(plan.label)} (${esc(plan.note)})">
+        <span class="mr-k">Session quota</span>
+        <span class="mr-v mono tone-accent">${esc(sess5hStr)}</span>
+        <span class="mr-s mono">${esc(sessWkStr)}</span>
+      </div>`;
 
     kpiGrid.innerHTML = `
       <div class="mr-item" title="Last turn: ${eff.lastHit}% (${fmtTok(cache.cachedTokens || 0)} / ${fmtTok(cache.lastPromptTokens || 0)})${eff.hasSessionCache ? ` · Session: ${eff.effHit}%` : ''}">
@@ -685,11 +724,7 @@
         <span class="mr-v mono tone-${cacheTone}">${eff.lastHit}%</span>
         <span class="mr-s mono">${esc(cacheSub)}</span>
       </div>
-      <div class="mr-item" title="Estimated quota spent in this session based on ${esc(plan.label)} (${esc(plan.note)})">
-        <span class="mr-k">Session quota</span>
-        <span class="mr-v mono tone-accent">${esc(sess5hStr)}</span>
-        <span class="mr-s mono">${esc(sessWkStr)}</span>
-      </div>
+      ${spendTileHtml}
       <div class="mr-item" title="Weighted score from cache hit rate, remaining headroom, tool footprint, and static overhead (${fmtTok(eff.staticOverhead)})">
         <span class="mr-k">Efficiency</span>
         <span class="mr-v mono tone-${eff.scoreTone}">${eff.score}/100</span>
@@ -858,8 +893,11 @@
     $('rows-footer').innerHTML = chips.join('');
   }
 
-  function buildSessionCostSummary(snap) {
-    const models = snap?.details?.modelUsage || [];
+  function buildSessionCostSummary(snap, billingFilter = 'all') {
+    const allModels = snap?.details?.modelUsage || [];
+    const models = billingFilter === 'quota' || billingFilter === 'payg'
+      ? allModels.filter((m) => (m.billingMode === 'payg' ? 'payg' : 'quota') === billingFilter)
+      : allModels;
     let turns = 0;
     let inputTokens = 0;
     let cachedTokens = 0;
@@ -880,12 +918,21 @@
       cachedCostUsd += Number(m.cachedCostUsd) || 0;
       outputCostUsd += Number(m.outputCostUsd) || 0;
     }
-    if (snap?.cost?.totalUsd > 0) totalCostUsd = snap.cost.totalUsd;
+    if (billingFilter === 'all' && snap?.cost?.totalUsd > 0) totalCostUsd = snap.cost.totalUsd;
     const cm = snap?.caveman;
     const cmUsd = computeCavemanUsdSavings(snap);
+    const totalAllOut = allModels.reduce((acc, m) => acc + (Number(m.outputTokens) || 0), 0);
+    const totalAllTurns = allModels.reduce((acc, m) => acc + (Number(m.turns) || 0), 0);
+    const cmShare = billingFilter === 'all'
+      ? 1
+      : totalAllOut > 0
+        ? outputTokens / totalAllOut
+        : totalAllTurns > 0
+          ? turns / totalAllTurns
+          : 0;
     return {
-      sessionCount: 1,
-      totalTurns: turns || Number(snap?.plannerTurnCount) || 0,
+      sessionCount: turns > 0 ? 1 : 0,
+      totalTurns: turns || (billingFilter === 'all' ? Number(snap?.plannerTurnCount) || 0 : 0),
       inputTokens,
       cachedTokens,
       outputTokens,
@@ -894,8 +941,8 @@
       inputCostUsd,
       cachedCostUsd,
       outputCostUsd,
-      cavemanSavedTokens: cm?.active ? (cm.grossSavedTokens || 0) : 0,
-      cavemanSavedUsd: cm?.active ? (cmUsd.grossSavedUsd || 0) : 0,
+      cavemanSavedTokens: cm?.active ? Math.round((cm.grossSavedTokens || 0) * cmShare) : 0,
+      cavemanSavedUsd: cm?.active ? (cmUsd.grossSavedUsd || 0) * cmShare : 0,
       byModel: models.map((m) => ({ ...m, sessions: 1 })),
     };
   }
@@ -904,21 +951,41 @@
     const body = $('body-total-cost');
     if (!body) return false;
     const tc = snap?.totalCost;
-    const sessionSum = buildSessionCostSummary(snap);
-    const hasSession = sessionSum.totalTokens > 0 || sessionSum.totalTurns > 0;
-    const showTotalCost = Boolean(hasSession || (tc && (tc.sessionCount > 0 || tc.totalTokens > 0)));
-    if (!showTotalCost) {
+    const paygTc = tc?.payg || null;
+    const activeBilling = state.costBilling === 'auto'
+      ? (snap?.billing?.latestMode === 'payg' ? 'payg' : 'quota')
+      : state.costBilling;
+    const isPayg = activeBilling === 'payg';
+
+    const quotaSessionSum = buildSessionCostSummary(snap, 'quota');
+    const paygSessionSum = buildSessionCostSummary(snap, 'payg');
+    const sessionSum = isPayg ? paygSessionSum : quotaSessionSum;
+
+    const hasAnyQuota = Boolean(
+      quotaSessionSum.totalTokens > 0 ||
+      quotaSessionSum.totalTurns > 0 ||
+      (tc && (tc.sessionCount > 0 || tc.totalTokens > 0))
+    );
+    const hasAnyPayg = Boolean(
+      paygSessionSum.totalTokens > 0 ||
+      paygSessionSum.totalTurns > 0 ||
+      (paygTc && (paygTc.sessionCount > 0 || paygTc.totalTokens > 0))
+    );
+
+    if (!hasAnyQuota && !hasAnyPayg) {
       body.innerHTML = '<div class="cost-note">No cost data recorded yet.</div>';
+      renderQuotaHistoryCard(snap, false);
       return false;
     }
 
     const plan = getActivePlan(snap);
-    const allTime = tc?.allTime || tc || sessionSum;
-    const last30 = tc?.last30Days || null;
+    const sourceTc = isPayg ? paygTc : tc;
+    const allTime = sourceTc?.allTime || sourceTc || sessionSum;
+    const last30 = sourceTc?.last30Days || null;
     const activeRange =
       state.costRange === 'all' ? 'all' : state.costRange === '30d' && last30 ? '30d' : 'session';
     const active = activeRange === 'all' ? allTime : activeRange === '30d' ? last30 : sessionSum;
-    const isQuota = state.costUnit === 'quota';
+    const isQuota = !isPayg && state.costUnit === 'quota';
 
     const fmtCostOrQuota = (usd) => {
       if (!isQuota) return fmtUsd(usd);
@@ -940,17 +1007,31 @@
       return tot > 0 ? Number(((p.cachedTokens / tot) * 100).toFixed(1)) : 0;
     };
 
+    const paygAllUsd = Number(paygTc?.totalCostUsd) || paygSessionSum.totalCostUsd || 0;
+    const paygTabLabel = paygAllUsd > 0 ? `API (PAYG) · ${fmtUsd(paygAllUsd)}` : 'API (PAYG)';
+
+    const billingBarHtml = `
+      <div class="cost-billing-row">
+        <div class="segmented" role="tablist" aria-label="Billing source">
+          <button type="button" class="seg-btn${!isPayg ? ' on' : ''}" data-cost-billing="quota" role="tab" aria-selected="${!isPayg}">Quota plan</button>
+          <button type="button" class="seg-btn${isPayg ? ' on' : ''}" data-cost-billing="payg" role="tab" aria-selected="${isPayg}">${esc(paygTabLabel)}</button>
+        </div>
+      </div>
+    `;
+
     const controlsHtml = `
+      ${billingBarHtml}
       <div class="cost-controls">
         <div class="segmented" role="tablist" aria-label="Usage period">
           <button type="button" class="seg-btn${activeRange === 'session' ? ' on' : ''}" data-cost-range="session" role="tab" aria-selected="${activeRange === 'session'}">This conv</button>
           <button type="button" class="seg-btn${activeRange === '30d' ? ' on' : ''}" data-cost-range="30d" role="tab" aria-selected="${activeRange === '30d'}"${last30 ? '' : ' disabled'}>30 days</button>
           <button type="button" class="seg-btn${activeRange === 'all' ? ' on' : ''}" data-cost-range="all" role="tab" aria-selected="${activeRange === 'all'}">All time</button>
         </div>
+        ${isPayg ? '<span class="payg-pill">USD · Direct API</span>' : `
         <div class="segmented" role="group" aria-label="Cost display unit">
           <button type="button" class="seg-btn${!isQuota ? ' on' : ''}" data-cost-unit="usd" aria-pressed="${!isQuota}">USD</button>
           <button type="button" class="seg-btn${isQuota ? ' on' : ''}" data-cost-unit="quota" aria-pressed="${isQuota}">Quota %</button>
-        </div>
+        </div>`}
       </div>
     `;
 
@@ -962,14 +1043,22 @@
       heroMetaParts.push(`${fmtCostOrQuota((active.totalCostUsd || 0) / 30)}/d`);
     }
 
+    const heroTitle = isPayg
+      ? `${fmtUsd(active.totalCostUsd)} · Pay-as-you-go API`
+      : `${fmtUsd(active.totalCostUsd)} · ${plan.label} (${plan.note})`;
+
     const heroHtml = `
-      <div class="period-hero" title="${esc(fmtUsd(active.totalCostUsd))} · ${esc(plan.label)} (${esc(plan.note)})">
+      <div class="period-hero" title="${esc(heroTitle)}">
         <span class="period-hero-val mono">${esc(fmtCostOrQuota(active.totalCostUsd))}</span>
         <span class="period-hero-meta mono">${esc(heroMetaParts.join(' · '))}</span>
       </div>
     `;
 
     const periodLabel = activeRange === 'session' ? 'this conv' : activeRange === '30d' ? 'last 30 days' : 'all time';
+    const emptyMsg = isPayg
+      ? `<div class="cost-note">Bu dönem için Pay-as-you-go API kullanımı yok.</div>`
+      : `<div class="cost-note">Bu dönem için kotalı plan kullanımı yok.</div>`;
+
     const modelAccordions = (active.byModel || [])
       .map((m, idx) => `
         <details class="acc"${idx === 0 ? ' open' : ''}>
@@ -986,37 +1075,48 @@
               <span class="item-name">Input / Cached / Output</span>
               <span class="item-tok mono">${fmtTok(m.inputTokens)} / ${fmtTok(m.cachedTokens)} / ${fmtTok(m.outputTokens)}</span>
             </div>
+            ${!isPayg ? `
             <div class="item-row">
               <span class="item-name">${isQuota ? 'API-equivalent USD' : 'Quota equivalent'}</span>
               <span class="item-tok mono">${esc(fmtAltUnit(m.costUsd))}</span>
-            </div>
+            </div>` : ''}
           </div>
         </details>
       `)
       .join('');
 
+    const footerNote = isPayg
+      ? 'Pay-as-you-go API · Kotalı plan istatistiklerinden ayrı tutulur · Local SQLite'
+      : `Plan: ${plan.label} (${plan.tag}) · Kotalı plan · Local SQLite history`;
+
     body.innerHTML = `
       ${controlsHtml}
       ${heroHtml}
+      ${active.totalTurns > 0 || active.totalTokens > 0 ? `
       <div class="cost-meta-rows">
         <div class="item-row">
           <span class="item-name">Tokens (${periodLabel})</span>
           <span class="item-tok mono">${fmtTok(active.totalTokens)} (${fmtTok(active.inputTokens)} in · ${fmtTok(active.cachedTokens)} cache · ${fmtTok(active.outputTokens)} out)</span>
         </div>
+        ${!isPayg ? `
         <div class="item-row">
           <span class="item-name">${isQuota ? 'API-equivalent total' : 'Quota equivalent'}</span>
           <span class="item-tok mono">${esc(fmtAltUnit(active.totalCostUsd))}</span>
-        </div>
+        </div>` : `
+        <div class="item-row">
+          <span class="item-name">Cost breakdown</span>
+          <span class="item-tok mono">in ${fmtUsd(active.inputCostUsd)} · cache ${fmtUsd(active.cachedCostUsd)} · out ${fmtUsd(active.outputCostUsd)}</span>
+        </div>`}
         ${(active.cavemanSavedUsd || 0) > 0 || (active.cavemanSavedTokens || 0) > 0 ? `
         <div class="item-row">
           <span class="item-name">Caveman savings</span>
           <span class="caveman-cost-val mono">~${fmtTok(active.cavemanSavedTokens || 0)} tok · ~${esc(fmtCostOrQuota(active.cavemanSavedUsd || 0))}</span>
         </div>` : ''}
-      </div>
+      </div>` : emptyMsg}
       ${modelAccordions ? `<div class="accordions">${modelAccordions}</div>` : ''}
-      <div class="cost-note">Plan: ${esc(plan.label)} (${esc(plan.tag)}) · Local SQLite history</div>
+      <div class="cost-note">${esc(footerNote)}</div>
     `;
-    renderQuotaHistoryCard(snap);
+    renderQuotaHistoryCard(snap, !isPayg);
     return true;
   }
 
@@ -1074,9 +1174,13 @@
     `;
   }
 
-  function renderQuotaHistoryCard(snap) {
+  function renderQuotaHistoryCard(snap, visible = true) {
     const box = $('body-quota-history');
     if (!box) return;
+    if (!visible) {
+      box.innerHTML = '';
+      return;
+    }
     const qh = snap?.quotaHistory;
     if (!qh) {
       box.innerHTML = '';
@@ -1311,16 +1415,20 @@
           const subBadge = m.subagentTurns > 0
             ? `<span class="badge">${m.subagentTurns} sub</span>`
             : '';
+          const paygBadge = m.billingMode === 'payg'
+            ? '<span class="badge payg">API</span>'
+            : '';
           const r = m.rates || {};
           const rateNote = r.input != null
             ? ` · Rates/1M: $${r.input} in / $${r.cachedInput} cache / $${r.output} out`
             : '';
-          const tip = `${m.label} (${m.id}) · ${m.turns} turns (${m.turnPercent}%) · Uncached in: ${fmtTok(m.inputTokens)}, Cache read: ${fmtTok(m.cachedTokens)}, Out: ${fmtTok(m.outputTokens)} · Est. API cost: ${fmtUsd(m.costUsd)} (in ${fmtUsd(m.inputCostUsd)}, cache ${fmtUsd(m.cachedCostUsd)}, out ${fmtUsd(m.outputCostUsd)})${rateNote}`;
+          const tip = `${m.label} (${m.id})${m.billingMode === 'payg' ? ' [API PAYG]' : ' [Quota]'} · ${m.turns} turns (${m.turnPercent}%) · Uncached in: ${fmtTok(m.inputTokens)}, Cache read: ${fmtTok(m.cachedTokens)}, Out: ${fmtTok(m.outputTokens)} · Est. API cost: ${fmtUsd(m.costUsd)} (in ${fmtUsd(m.inputCostUsd)}, cache ${fmtUsd(m.cachedCostUsd)}, out ${fmtUsd(m.outputCostUsd)})${rateNote}`;
           return `
             <div class="model-usage-item" title="${esc(tip)}">
               <div class="item-row">
                 <div class="item-main">
                   <span class="item-name">${esc(m.label)}</span>
+                  ${paygBadge}
                   <span class="badge loaded">${m.turns} ${m.turns === 1 ? 'turn' : 'turns'}</span>
                   ${subBadge}
                 </div>
@@ -1895,6 +2003,16 @@
     if (convBtn) {
       e.stopPropagation();
       openConversation(convBtn.dataset.openConv);
+      return;
+    }
+    const billingBtn = e.target.closest('[data-cost-billing]');
+    if (billingBtn) {
+      const next = billingBtn.dataset.costBilling;
+      state.costBilling = next === 'payg' ? 'payg' : 'quota';
+      try {
+        localStorage.setItem('context_panel_cost_billing', state.costBilling);
+      } catch {}
+      if (state.snap) renderTotalCost(state.snap);
       return;
     }
     const costBtn = e.target.closest('[data-cost-range]');

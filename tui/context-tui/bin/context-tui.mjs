@@ -311,6 +311,7 @@ async function runInteractive(opts) {
     source: opts.source,
     viewMode: opts.view === 'grid' ? 'grid' : 'bar',
     costRange: ['session', '30d', 'all'].includes(opts.period) ? opts.period : 'session',
+    costBilling: 'auto',
     expandInline: opts.expandInline,
     showHistory: opts.showHistory,
     openSections: opts.allSections ? new Set(ALL_SECTION_KEYS) : new Set(['1']),
@@ -363,6 +364,7 @@ async function runInteractive(opts) {
         color: opts.color,
         viewMode: state.viewMode,
         costRange: state.costRange,
+        costBilling: state.costBilling,
         expandInline: state.expandInline,
         showHistory: state.showHistory,
         openSections: state.openSections,
@@ -383,7 +385,7 @@ async function runInteractive(opts) {
     const notice = state.statusMsg || state.updateNotice;
     const footerHelp = state.pickerOpen
       ? ' ↑/↓ Select · Enter Open · Esc Cancel '
-      : ` [v] View · [p] Period · [e] Expand · [h] Hist · [1-9,0/a] Sec · [c] Conv · [r] Refresh · [u] Update · [q] Quit${scrollInfo}${notice ? ` · ${notice}` : ''} `;
+      : ` [v] View · [p] Period · [b] Billing · [e] Expand · [h] Hist · [1-9,0/a] Sec · [c] Conv · [r] Refresh · [u] Update · [q] Quit${scrollInfo}${notice ? ` · ${notice}` : ''} `;
     const footer = S.inverse(truncateVisible(footerHelp.padEnd(cols, ' '), cols));
 
     const frame = `\x1b[H${visible.map((l) => `${l}\x1b[K`).join('\n')}\n\x1b[K\n${footer}\x1b[K`;
@@ -470,6 +472,13 @@ async function runInteractive(opts) {
     } else if (key === 'p') {
       const order = ['session', '30d', 'all'];
       state.costRange = order[(order.indexOf(state.costRange) + 1) % order.length];
+      state.openSections.add('2');
+      draw();
+    } else if (key === 'b') {
+      const cur = state.costBilling === 'quota' || state.costBilling === 'payg'
+        ? state.costBilling
+        : (state.snap?.billing?.latestMode === 'payg' ? 'payg' : 'quota');
+      state.costBilling = cur === 'payg' ? 'quota' : 'payg';
       state.openSections.add('2');
       draw();
     } else if (key === 'e') {

@@ -135,8 +135,9 @@ function fetchLiveQuota(force = false) {
 
   const bin = resolveAgyBin();
   liveQuotaInFlight = new Promise((resolve) => {
-    execFile(bin, ['usage', '--json'], { timeout: 12_000, maxBuffer: 512 * 1024 }, (err, stdout) => {
+    execFile(bin, ['usage', '--json'], { timeout: 12_000, maxBuffer: 512 * 1024 }, (err, stdout, stderr) => {
       liveQuotaInFlight = null;
+      const combinedErr = `${stdout || ''} ${stderr || ''} ${err?.message || ''}`;
       if (!err && stdout) {
         try {
           const parsed = parseAgyUsageJson(stdout);
@@ -148,10 +149,20 @@ function fetchLiveQuota(force = false) {
             resolve(parsed);
             return;
           }
+          if (/no quota summary is available/i.test(combinedErr)) {
+            liveQuotaCache = { data: null, fetchedAtMs: Date.now(), error: 'no_quota_summary' };
+            resolve(null);
+            return;
+          }
         } catch (parseErr) {
           liveQuotaCache.error = String(parseErr?.message || 'parse_error');
         }
       } else {
+        if (/no quota summary is available/i.test(combinedErr)) {
+          liveQuotaCache = { data: null, fetchedAtMs: Date.now(), error: 'no_quota_summary' };
+          resolve(null);
+          return;
+        }
         liveQuotaCache.error = String(err?.message || 'agy_usage_failed');
       }
       resolve(liveQuotaCache.data);
@@ -326,12 +337,14 @@ updater.checkAndAutoUpdate({ autoUpdate: !AUTO_UPDATE_ENV_DISABLED }).catch(() =
       .map((s) => `${s.conversationId || ''}:${s.stats?.steps || 0}`)
       .join(',');
     const modelSig = (snap.details.modelUsage || [])
-      .map((m) => `${m.id}:${m.turns}:${m.totalTokens}`)
+      .map((m) => `${m.id}:${m.billingMode || 'quota'}:${m.turns}:${m.totalTokens}`)
       .join(',');
     const etag = [
       conv,
       snap.contextLimit,
       snap.model?.id || '',
+      snap.billing?.mode || 'quota',
+      snap.billing?.latestMode || 'quota',
       workspaceUris.join(','),
       snap.transcriptStats.mtime,
       snap.transcriptStats.size,
@@ -356,6 +369,11 @@ updater.checkAndAutoUpdate({ autoUpdate: !AUTO_UPDATE_ENV_DISABLED }).catch(() =
       totalCost.last30Days?.totalTokens || 0,
       (totalCost.last30Days?.totalCostUsd || 0).toFixed(6),
       (totalCost.last30Days?.cavemanSavedUsd || 0).toFixed(6),
+      totalCost.payg?.sessionCount || 0,
+      totalCost.payg?.totalTokens || 0,
+      (totalCost.payg?.totalCostUsd || 0).toFixed(6),
+      totalCost.payg?.last30Days?.totalTokens || 0,
+      (totalCost.payg?.last30Days?.totalCostUsd || 0).toFixed(6),
       liveQuota?.fetchedAt || '',
       quotaHistory?.gemini?.weekly?.current?.updatedAt || 0,
       quotaHistory?.gemini?.weekly?.cycles?.length || 0,
