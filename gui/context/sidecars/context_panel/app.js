@@ -727,11 +727,14 @@
     const cats = snap.categories;
     const details = snap.details;
 
-    const maxCatVal = Math.max(1, ...CATEGORIES.map((c) => cats[c.key] || 0));
+    const sortedCats = CATEGORIES
+      .map((c, idx) => ({ c, val: cats[c.key] || 0, idx }))
+      .filter(({ c, val }) => val > 0 || c.always)
+      .sort((a, b) => (b.val - a.val) || (a.idx - b.idx));
+
+    const maxCatVal = Math.max(1, ...sortedCats.map((entry) => entry.val));
     const activeHtml = [];
-    for (const c of CATEGORIES) {
-      const val = cats[c.key] || 0;
-      if (val === 0 && !c.always) continue;
+    for (const { c, val } of sortedCats) {
 
       const isExpand = Boolean(c.expandGroup);
       const isExpanded = isExpand && state.expandedInline.has(c.expandGroup);
@@ -759,40 +762,38 @@
       `);
 
       if (c.key === 'agentResponses' && isExpanded) {
-        activeHtml.push(`
+        const subRows = [
+          { label: 'Replies', val: cats.agentReplies || 0 },
+          { label: 'Thinking / reasoning', val: cats.agentThinking || 0 },
+        ].sort((a, b) => b.val - a.val);
+        for (const sub of subRows) {
+          activeHtml.push(`
           <div class="cat-row sub">
             <span class="swatch" style="background:${c.color}"></span>
-            <span class="cat-label-wrap"><span class="cat-label">Replies</span></span>
+            <span class="cat-label-wrap"><span class="cat-label">${esc(sub.label)}</span></span>
             <span class="cat-bar-cell"></span>
-            <span class="cat-tok mono">${fmtTok(cats.agentReplies)}</span>
-            <span class="cat-pct mono">${fmtPct(cats.agentReplies, limit)}</span>
+            <span class="cat-tok mono">${fmtTok(sub.val)}</span>
+            <span class="cat-pct mono">${fmtPct(sub.val, limit)}</span>
           </div>
-          <div class="cat-row sub">
-            <span class="swatch" style="background:${c.color}"></span>
-            <span class="cat-label-wrap"><span class="cat-label">Thinking / reasoning</span></span>
-            <span class="cat-bar-cell"></span>
-            <span class="cat-tok mono">${fmtTok(cats.agentThinking)}</span>
-            <span class="cat-pct mono">${fmtPct(cats.agentThinking, limit)}</span>
-          </div>
-        `);
+          `);
+        }
       }
       if (c.key === 'toolCalls' && isExpanded) {
-        activeHtml.push(`
+        const subRows = [
+          { label: 'Tool outputs', val: cats.toolCallOutputs || 0 },
+          { label: 'Tool arguments', val: cats.toolCallArgs || 0 },
+        ].sort((a, b) => b.val - a.val);
+        for (const sub of subRows) {
+          activeHtml.push(`
           <div class="cat-row sub">
             <span class="swatch" style="background:${c.color}"></span>
-            <span class="cat-label-wrap"><span class="cat-label">Tool outputs</span></span>
+            <span class="cat-label-wrap"><span class="cat-label">${esc(sub.label)}</span></span>
             <span class="cat-bar-cell"></span>
-            <span class="cat-tok mono">${fmtTok(cats.toolCallOutputs)}</span>
-            <span class="cat-pct mono">${fmtPct(cats.toolCallOutputs, limit)}</span>
+            <span class="cat-tok mono">${fmtTok(sub.val)}</span>
+            <span class="cat-pct mono">${fmtPct(sub.val, limit)}</span>
           </div>
-          <div class="cat-row sub">
-            <span class="swatch" style="background:${c.color}"></span>
-            <span class="cat-label-wrap"><span class="cat-label">Tool arguments</span></span>
-            <span class="cat-bar-cell"></span>
-            <span class="cat-tok mono">${fmtTok(cats.toolCallArgs)}</span>
-            <span class="cat-pct mono">${fmtPct(cats.toolCallArgs, limit)}</span>
-          </div>
-        `);
+          `);
+        }
       }
     }
     $('rows-active').innerHTML = activeHtml.join('');

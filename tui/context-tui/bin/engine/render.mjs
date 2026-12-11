@@ -298,9 +298,12 @@ function renderCategoriesSection(snap, width, S, expandInline) {
     hr(width, S, `${S.bold('Token Breakdown')}${S.gray(` [e] ${expandInline ? 'collapse' : 'expand'} sub-rows`)}`),
   ];
 
-  for (const c of CATEGORIES) {
-    const val = cats[c.key] || 0;
-    if (val === 0 && !c.always) continue;
+  const sortedCats = CATEGORIES
+    .map((c, idx) => ({ c, val: cats[c.key] || 0, idx }))
+    .filter(({ c, val }) => val > 0 || c.always)
+    .sort((a, b) => (b.val - a.val) || (a.idx - b.idx));
+
+  for (const { c, val } of sortedCats) {
     const swatch = S.fg256(c.ansi, '■');
     const expMark = c.expandGroup ? (expandInline ? S.gray(' ▾') : S.gray(' ▸')) : '';
     const left = `  ${swatch} ${c.label}${expMark}`;
@@ -308,36 +311,34 @@ function renderCategoriesSection(snap, width, S, expandInline) {
     lines.push(rowSplit(left, right, width));
 
     if (expandInline && c.key === 'agentResponses') {
-      lines.push(
-        rowSplit(
-          `    ${S.fg256(c.ansi, '└')} ${S.gray('Replies')}`,
-          `${padLeft(fmtTok(cats.agentReplies), 7)}  ${S.gray(padLeft(fmtPct(cats.agentReplies, limit), 6))}`,
-          width
-        )
-      );
-      lines.push(
-        rowSplit(
-          `    ${S.fg256(c.ansi, '└')} ${S.gray('Thinking / reasoning')}`,
-          `${padLeft(fmtTok(cats.agentThinking), 7)}  ${S.gray(padLeft(fmtPct(cats.agentThinking, limit), 6))}`,
-          width
-        )
-      );
+      const subRows = [
+        { label: 'Replies', val: cats.agentReplies || 0 },
+        { label: 'Thinking / reasoning', val: cats.agentThinking || 0 },
+      ].sort((a, b) => b.val - a.val);
+      for (const sub of subRows) {
+        lines.push(
+          rowSplit(
+            `    ${S.fg256(c.ansi, '└')} ${S.gray(sub.label)}`,
+            `${padLeft(fmtTok(sub.val), 7)}  ${S.gray(padLeft(fmtPct(sub.val, limit), 6))}`,
+            width
+          )
+        );
+      }
     }
     if (expandInline && c.key === 'toolCalls') {
-      lines.push(
-        rowSplit(
-          `    ${S.fg256(c.ansi, '└')} ${S.gray('Tool outputs')}`,
-          `${padLeft(fmtTok(cats.toolCallOutputs), 7)}  ${S.gray(padLeft(fmtPct(cats.toolCallOutputs, limit), 6))}`,
-          width
-        )
-      );
-      lines.push(
-        rowSplit(
-          `    ${S.fg256(c.ansi, '└')} ${S.gray('Tool arguments')}`,
-          `${padLeft(fmtTok(cats.toolCallArgs), 7)}  ${S.gray(padLeft(fmtPct(cats.toolCallArgs, limit), 6))}`,
-          width
-        )
-      );
+      const subRows = [
+        { label: 'Tool outputs', val: cats.toolCallOutputs || 0 },
+        { label: 'Tool arguments', val: cats.toolCallArgs || 0 },
+      ].sort((a, b) => b.val - a.val);
+      for (const sub of subRows) {
+        lines.push(
+          rowSplit(
+            `    ${S.fg256(c.ansi, '└')} ${S.gray(sub.label)}`,
+            `${padLeft(fmtTok(sub.val), 7)}  ${S.gray(padLeft(fmtPct(sub.val, limit), 6))}`,
+            width
+          )
+        );
+      }
     }
   }
 
