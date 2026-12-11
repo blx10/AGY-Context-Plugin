@@ -142,6 +142,9 @@ function fetchLiveQuota(force = false) {
           const parsed = parseAgyUsageJson(stdout);
           if (parsed) {
             liveQuotaCache = { data: parsed, fetchedAtMs: Date.now(), error: null };
+            try {
+              costStore.recordLiveQuotaSnapshot(parsed);
+            } catch {}
             resolve(parsed);
             return;
           }
@@ -317,6 +320,7 @@ updater.checkAndAutoUpdate({ autoUpdate: !AUTO_UPDATE_ENV_DISABLED }).catch(() =
     const liveQuota = liveQuotaCache.data;
     const quotaCalibration = computeQuotaCalibration(liveQuota);
     const totalCost = costStore.getTotalUsageSummary(snap.cost?.currency || 'USD');
+    const quotaHistory = costStore.getQuotaEfficiencyHistory(16);
 
     const subSig = snap.details.spawnedSubagents
       .map((s) => `${s.conversationId || ''}:${s.stats?.steps || 0}`)
@@ -353,13 +357,15 @@ updater.checkAndAutoUpdate({ autoUpdate: !AUTO_UPDATE_ENV_DISABLED }).catch(() =
       (totalCost.last30Days?.totalCostUsd || 0).toFixed(6),
       (totalCost.last30Days?.cavemanSavedUsd || 0).toFixed(6),
       liveQuota?.fetchedAt || '',
+      quotaHistory?.gemini?.weekly?.current?.updatedAt || 0,
+      quotaHistory?.gemini?.weekly?.cycles?.length || 0,
     ].join('|');
 
     if (data.etag && data.etag === etag) {
       return { conversationId: conv, found: true, unchanged: true, etag };
     }
 
-    return { ...snap, totalCost, liveQuota, quotaCalibration, etag };
+    return { ...snap, totalCost, liveQuota, quotaCalibration, quotaHistory, etag };
   },
   'GET'
 );
@@ -370,7 +376,14 @@ app.api(
     const force = data.refresh === '1' || data.refresh === 'true';
     const liveQuota = await fetchLiveQuota(force);
     const quotaCalibration = computeQuotaCalibration(liveQuota);
-    return { ok: Boolean(liveQuota), liveQuota, quotaCalibration, error: liveQuota ? null : liveQuotaCache.error };
+    const quotaHistory = costStore.getQuotaEfficiencyHistory(16);
+    return {
+      ok: Boolean(liveQuota),
+      liveQuota,
+      quotaCalibration,
+      quotaHistory,
+      error: liveQuota ? null : liveQuotaCache.error,
+    };
   },
   'GET'
 );

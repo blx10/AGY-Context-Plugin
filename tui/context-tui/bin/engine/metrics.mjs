@@ -605,7 +605,13 @@ export async function loadContextSnapshot({
   }
 
   const liveQuota = includeLiveQuota ? await fetchLiveQuota(forceLiveQuota) : liveQuotaCache.data;
+  if (liveQuota) {
+    try {
+      costStore.recordLiveQuotaSnapshot(liveQuota);
+    } catch {}
+  }
   const totalCost = costStore.getTotalUsageSummary(snap.cost?.currency || 'USD');
+  const quotaHistory = costStore.getQuotaEfficiencyHistory(16);
   const efficiency = computeEfficiencyAndGuidance(snap);
   const guidanceHistory = recordGuidanceHistory(snap, efficiency.tips);
   const sessionCostSummary = buildSessionCostSummary(snap);

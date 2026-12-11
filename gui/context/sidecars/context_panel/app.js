@@ -33,6 +33,8 @@
   const savedMainTab = localStorage.getItem('context_panel_main_tab');
   const savedPlanMode = localStorage.getItem('context_panel_plan_mode');
   const savedCustomWeekly = Number(localStorage.getItem('context_panel_custom_weekly')) || 100;
+  const savedQhGroup = localStorage.getItem('context_panel_qh_group');
+  const savedQhWindow = localStorage.getItem('context_panel_qh_window');
 
   const state = {
     etag: '',
@@ -42,6 +44,8 @@
     mainTab: ['breakdown', 'cost', 'tools', 'inspections'].includes(savedMainTab) ? savedMainTab : 'breakdown',
     costRange: ['session', '30d', 'all'].includes(savedCostRange) ? savedCostRange : 'session',
     costUnit: savedCostUnit === 'quota' ? 'quota' : 'usd',
+    quotaHistGroup: savedQhGroup === '3p' ? '3p' : 'gemini',
+    quotaHistWindow: savedQhWindow === '5h' ? '5h' : 'weekly',
     planMode: ['auto', 'free', 'pro', 'ultra', 'custom'].includes(savedPlanMode) ? savedPlanMode : 'auto',
     customWeeklyUsd: Math.max(5, savedCustomWeekly),
     planPickerOpen: false,
@@ -983,7 +987,195 @@
       ${modelAccordions ? `<div class="accordions">${modelAccordions}</div>` : ''}
       <div class="cost-note">Plan: ${esc(plan.label)} (${esc(plan.tag)}) · Local SQLite history</div>
     `;
+    renderQuotaHistoryCard(snap);
     return true;
+  }
+
+  function fmtCycleDate(startMs, endMs, windowKind) {
+    try {
+      const s = new Date(startMs);
+      const e = new Date(endMs);
+      if (windowKind === '5h') {
+        const day = e.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+        const hm = e.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+        return `${day} ${hm}`;
+      }
+      const sDay = s.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      const eDay = e.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      return `${sDay}–${eDay}`;
+    } catch {
+      return '—';
+    }
+  }
+
+  function fmtSignedPct(v) {
+    if (v == null || !Number.isFinite(v)) return '—';
+    const sign = v > 0 ? '+' : '';
+    return `${sign}${v.toFixed(1)}%`;
+  }
+
+  function buildQuotaSparkline(cycles, baselineAvg) {
+    const pts = [...cycles]
+      .reverse()
+      .filter((c) => c.tokensPerPct != null && c.tokensPerPct > 0);
+    if (pts.length < 2) return '';
+    const W = 240;
+    const H = 38;
+    const padX = 4;
+    const padY = 5;
+    const vals = pts.map((p) => p.tokensPerPct);
+    const maxV = Math.max(...vals, baselineAvg || 0) * 1.08;
+    const minV = Math.min(...vals, baselineAvg || Infinity) * 0.92;
+    const span = Math.max(1, maxV - minV);
+    const xAt = (i) => padX + (i / (pts.length - 1)) * (W - padX * 2);
+    const yAt = (v) => H - padY - ((v - minV) / span) * (H - padY * 2);
+    const poly = pts.map((p, i) => `${xAt(i).toFixed(1)},${yAt(p.tokensPerPct).toFixed(1)}`).join(' ');
+    const baseLine = baselineAvg != null && Number.isFinite(baselineAvg)
+      ? `<line x1="${padX}" y1="${yAt(baselineAvg).toFixed(1)}" x2="${W - padX}" y2="${yAt(baselineAvg).toFixed(1)}" class="qh-spark-base" />`
+      : '';
+    const dots = pts
+      .map((p, i) => `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(p.tokensPerPct).toFixed(1)}" r="${i === pts.length - 1 ? 2.8 : 2}" class="qh-spark-dot${p.lowSample ? ' low' : ''}" />`)
+      .join('');
+    return `
+      <svg class="qh-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Token per 1% quota trend">
+        ${baseLine}
+        <polyline points="${poly}" class="qh-spark-line" />
+        ${dots}
+      </svg>
+    `;
+  }
+
+  function renderQuotaHistoryCard(snap) {
+    const box = $('body-quota-history');
+    if (!box) return;
+    const qh = snap?.quotaHistory;
+    if (!qh) {
+      box.innerHTML = '';
+      return;
+    }
+
+    const groupKind = state.quotaHistGroup === '3p' ? '3p' : 'gemini';
+    const winKind = state.quotaHistWindow === '5h' ? '5h' : 'weekly';
+    const series = qh[groupKind]?.[winKind];
+    const cycles = Array.isArray(series?.cycles) ? series.cycles : [];
+    const curr = series?.current || null;
+
+    const trendMeta = (trend, delta) => {
+      if (trend === 'down') return { cls: 'tone-bad', text: `↓ ${fmtSignedPct(delta)} Azaldı` };
+      if (trend === 'up') return { cls: 'tone-good', text: `↑ ${fmtSignedPct(delta)} Arttı` };
+      if (trend === 'same') return { cls: 'tone-flat', text: `≈ Aynı (${fmtSignedPct(delta)})` };
+      return { cls: 'tone-flat', text: 'Referans toplanıyor' };
+    };
+
+    const tokTrend = trendMeta(series?.trend, series?.vsBaselineTokensPct);
+    const usdTrend = trendMeta(series?.usdTrend, series?.vsBaselineUsdPct);
+
+    const headerHtml = `
+      <div class="qh-head">
+        <div class="qh-title-wrap">
+          <span class="qh-title">Quota Efficiency</span>
+          <span class="qh-sub">${winKind === 'weekly' ? 'Haftalık' : '5 saatlik'} · Token / %1 Kota</span>
+        </div>
+        <div class="qh-controls">
+          <div class="segmented" role="group" aria-label="Model group">
+            <button type="button" class="seg-btn${groupKind === 'gemini' ? ' on' : ''}" data-qh-group="gemini">Gemini</button>
+            <button type="button" class="seg-btn${groupKind === '3p' ? ' on' : ''}" data-qh-group="3p">3P</button>
+          </div>
+          <div class="segmented" role="group" aria-label="Quota window">
+            <button type="button" class="seg-btn${winKind === 'weekly' ? ' on' : ''}" data-qh-window="weekly">Weekly</button>
+            <button type="button" class="seg-btn${winKind === '5h' ? ' on' : ''}" data-qh-window="5h">5h</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    if (!curr || cycles.length === 0) {
+      box.innerHTML = `
+        <div class="qh-card">
+          ${headerHtml}
+          <div class="qh-empty">Henüz kayıtlı ${winKind === 'weekly' ? 'haftalık' : '5h'} kota döngüsü yok. Canlı kota verisi geldikçe otomatik kaydedilir.</div>
+        </div>
+      `;
+      return;
+    }
+
+    const currTokRate = curr.tokensPerPct != null ? `${fmtTok(curr.tokensPerPct)}/1%` : '—';
+    const currUsdFull = curr.estFullUsd != null ? fmtUsd(curr.estFullUsd) : '—';
+    const baseTokRate = series.baselineAvgTokensPerPct != null ? `${fmtTok(series.baselineAvgTokensPerPct)}/1%` : '—';
+    const baseUsdFull = series.baselineAvgEstFullUsd != null ? fmtUsd(series.baselineAvgEstFullUsd) : '—';
+
+    const summaryHtml = `
+      <div class="qh-summary">
+        <div class="qh-verdict-row">
+          <span class="qh-badge ${tokTrend.cls}">${esc(tokTrend.text)}</span>
+          ${curr.lowSample ? '<span class="qh-low-pill" title="Kota kullanımı %5 altında; erken örneklem gürültülü olabilir">düşük örneklem (&lt;5%)</span>' : ''}
+        </div>
+        <div class="qh-metrics">
+          <div class="qh-metric">
+            <span class="qh-m-label">Bu döngü (Tok / %1)</span>
+            <span class="qh-m-val mono">${esc(currTokRate)}</span>
+            <span class="qh-m-sub mono">Ort: ${esc(baseTokRate)} (${series.baselineCount} ö.)</span>
+          </div>
+          <div class="qh-metric">
+            <span class="qh-m-label">Tahmini %100 Bütçe</span>
+            <span class="qh-m-val mono">${esc(currUsdFull)}</span>
+            <span class="qh-m-sub mono ${usdTrend.cls}">Ort: ${esc(baseUsdFull)}${series.vsBaselineUsdPct != null ? ` · ${fmtSignedPct(series.vsBaselineUsdPct)}` : ''}</span>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const sparkHtml = buildQuotaSparkline(cycles, series.baselineAvgTokensPerPct);
+
+    const rowsHtml = cycles
+      .slice(0, 8)
+      .map((c, idx) => {
+        const dateStr = fmtCycleDate(c.cycleStartMs, c.cycleEndMs, winKind);
+        const dCls =
+          c.deltaTokensPct == null
+            ? 'tone-flat'
+            : c.deltaTokensPct <= -5
+              ? 'tone-bad'
+              : c.deltaTokensPct >= 5
+                ? 'tone-good'
+                : 'tone-flat';
+        const deltaStr = c.lowSample
+          ? 'low'
+          : c.deltaTokensPct != null
+            ? fmtSignedPct(c.deltaTokensPct)
+            : '—';
+        return `
+          <div class="qh-row${idx === 0 ? ' current' : ''}${c.lowSample ? ' low' : ''}" title="Input ${fmtTok(c.inputTokens)} · Cache ${fmtTok(c.cachedTokens)} · Out ${fmtTok(c.outputTokens)} · Billed ${fmtTok(c.billedTokens)} · ${fmtUsd(c.costUsd)} (${c.samples} samples)">
+            <span class="qh-c-date">${esc(dateStr)}${idx === 0 ? ' <span class="qh-now">aktif</span>' : ''}</span>
+            <span class="qh-c-pct mono">${c.usedPct.toFixed(1)}%</span>
+            <span class="qh-c-tok mono">${fmtTok(c.totalTokens)}</span>
+            <span class="qh-c-rate mono">${c.tokensPerPct != null ? fmtTok(c.tokensPerPct) : '—'}</span>
+            <span class="qh-c-usd mono">${c.estFullUsd != null ? fmtUsd(c.estFullUsd) : '—'}</span>
+            <span class="qh-c-delta mono ${dCls}">${esc(deltaStr)}</span>
+          </div>
+        `;
+      })
+      .join('');
+
+    box.innerHTML = `
+      <div class="qh-card">
+        ${headerHtml}
+        ${summaryHtml}
+        ${sparkHtml}
+        <div class="qh-table">
+          <div class="qh-row qh-row-head">
+            <span>Döngü</span>
+            <span class="qh-r">Kota</span>
+            <span class="qh-r">Token</span>
+            <span class="qh-r">Tok/%1</span>
+            <span class="qh-r">100% $</span>
+            <span class="qh-r">Fark</span>
+          </div>
+          ${rowsHtml}
+        </div>
+        <div class="qh-foot">±%5 içi stabil sayılır · %5 altı kullanım ortalama hesabına katılmaz</div>
+      </div>
+    `;
   }
 
   function renderToolsQuick(snap) {
@@ -1634,6 +1826,7 @@
               ...state.snap,
               liveQuota: payload.liveQuota,
               quotaCalibration: payload.quotaCalibration || state.snap.quotaCalibration,
+              quotaHistory: payload.quotaHistory || state.snap.quotaHistory,
             };
             renderLiveQuota(state.snap);
             renderTopEfficiency(state.snap);
@@ -1682,6 +1875,24 @@
         localStorage.setItem('context_panel_cost_unit', state.costUnit);
       } catch {}
       if (state.snap) renderTotalCost(state.snap);
+      return;
+    }
+    const qhGroupBtn = e.target.closest('[data-qh-group]');
+    if (qhGroupBtn) {
+      state.quotaHistGroup = qhGroupBtn.dataset.qhGroup === '3p' ? '3p' : 'gemini';
+      try {
+        localStorage.setItem('context_panel_qh_group', state.quotaHistGroup);
+      } catch {}
+      if (state.snap) renderQuotaHistoryCard(state.snap);
+      return;
+    }
+    const qhWinBtn = e.target.closest('[data-qh-window]');
+    if (qhWinBtn) {
+      state.quotaHistWindow = qhWinBtn.dataset.qhWindow === '5h' ? '5h' : 'weekly';
+      try {
+        localStorage.setItem('context_panel_qh_window', state.quotaHistWindow);
+      } catch {}
+      if (state.snap) renderQuotaHistoryCard(state.snap);
       return;
     }
     const row = e.target.closest('.cat-row.clickable, [data-target]');

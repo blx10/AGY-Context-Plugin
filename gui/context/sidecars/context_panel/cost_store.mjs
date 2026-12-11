@@ -57,6 +57,30 @@ export class CostStore {
         PRIMARY KEY (conversation_id, model_id),
         FOREIGN KEY (conversation_id) REFERENCES sessions(conversation_id) ON DELETE CASCADE
       );
+
+      CREATE TABLE IF NOT EXISTS quota_cycles (
+        group_kind TEXT NOT NULL,
+        window_kind TEXT NOT NULL,
+        cycle_key TEXT NOT NULL,
+        group_name TEXT NOT NULL DEFAULT '',
+        cycle_start_ms INTEGER NOT NULL,
+        cycle_end_ms INTEGER NOT NULL,
+        used_pct REAL NOT NULL DEFAULT 0,
+        remaining_pct REAL NOT NULL DEFAULT 100,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        cached_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        billed_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        turns INTEGER NOT NULL DEFAULT 0,
+        samples INTEGER NOT NULL DEFAULT 1,
+        first_seen_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (group_kind, window_kind, cycle_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_quota_cycles_lookup
+        ON quota_cycles (group_kind, window_kind, cycle_end_ms DESC);
     `);
 
     const cols = new Set(this.db.prepare('PRAGMA table_info(sessions)').all().map((r) => r.name));
@@ -222,6 +246,73 @@ export class CostStore {
       JOIN sessions s ON s.conversation_id = m.conversation_id
       WHERE m.turns > 0 AND s.turns > 0 AND ${sinceFilter('s.')}
         AND NOT (LOWER(m.model_id) LIKE 'claude%' OR LOWER(m.model_id) LIKE 'gpt%' OR LOWER(m.model_id) LIKE 'o1%' OR LOWER(m.model_id) LIKE 'o3%' OR LOWER(m.model_id) LIKE 'o4%')
+    `);
+
+    const betweenFilter = `
+      (CASE
+        WHEN s.last_step_at IS NOT NULL AND s.last_step_at != ''
+          THEN s.last_step_at >= ? AND s.last_step_at <= ?
+        ELSE s.transcript_mtime >= ? AND s.transcript_mtime <= ?
+      END)
+    `;
+    const groupUsageCols = `
+      COALESCE(SUM(m.turns), 0) AS turns,
+      COALESCE(SUM(m.input_tokens), 0) AS input_tokens,
+      COALESCE(SUM(m.cached_tokens), 0) AS cached_tokens,
+      COALESCE(SUM(m.output_tokens), 0) AS output_tokens,
+      COALESCE(SUM(m.total_tokens), 0) AS total_tokens,
+      COALESCE(SUM(m.cost_usd), 0) AS cost_usd
+    `;
+    const is3pExpr = `(LOWER(m.model_id) LIKE 'claude%' OR LOWER(m.model_id) LIKE 'gpt%' OR LOWER(m.model_id) LIKE 'o1%' OR LOWER(m.model_id) LIKE 'o3%' OR LOWER(m.model_id) LIKE 'o4%')`;
+
+    this._stmtGroupUsageBetweenAll = this.db.prepare(`
+      SELECT ${groupUsageCols}
+      FROM session_models m
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND ${betweenFilter}
+    `);
+    this._stmtGroupUsageBetween3p = this.db.prepare(`
+      SELECT ${groupUsageCols}
+      FROM session_models m
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND ${betweenFilter} AND ${is3pExpr}
+    `);
+    this._stmtGroupUsageBetweenGemini = this.db.prepare(`
+      SELECT ${groupUsageCols}
+      FROM session_models m
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND ${betweenFilter} AND NOT ${is3pExpr}
+    `);
+
+    this._stmtUpsertQuotaCycle = this.db.prepare(`
+      INSERT INTO quota_cycles (
+        group_kind, window_kind, cycle_key, group_name,
+        cycle_start_ms, cycle_end_ms, used_pct, remaining_pct,
+        input_tokens, cached_tokens, output_tokens, total_tokens, billed_tokens,
+        cost_usd, turns, samples, first_seen_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      ON CONFLICT(group_kind, window_kind, cycle_key) DO UPDATE SET
+        group_name = excluded.group_name,
+        cycle_start_ms = excluded.cycle_start_ms,
+        cycle_end_ms = excluded.cycle_end_ms,
+        used_pct = excluded.used_pct,
+        remaining_pct = excluded.remaining_pct,
+        input_tokens = excluded.input_tokens,
+        cached_tokens = excluded.cached_tokens,
+        output_tokens = excluded.output_tokens,
+        total_tokens = excluded.total_tokens,
+        billed_tokens = excluded.billed_tokens,
+        cost_usd = excluded.cost_usd,
+        turns = excluded.turns,
+        samples = quota_cycles.samples + 1,
+        updated_at = excluded.updated_at
+    `);
+    this._stmtGetQuotaCycles = this.db.prepare(`
+      SELECT *
+      FROM quota_cycles
+      WHERE group_kind = ? AND window_kind = ?
+      ORDER BY cycle_end_ms DESC
+      LIMIT ?
     `);
   }
 
@@ -462,6 +553,211 @@ export class CostStore {
         : this._stmtGroupCostSinceAll;
     const row = stmt.get(iso, ms);
     return Number(row?.cost_usd) || 0;
+  }
+
+  getGroupUsageBetween(startMs, endMs, groupKind = 'all') {
+    const sMs = Number(startMs) || 0;
+    const eMs = Number(endMs) || Date.now();
+    const sIso = new Date(sMs).toISOString();
+    const eIso = new Date(eMs).toISOString();
+    const stmt = groupKind === 'gemini'
+      ? this._stmtGroupUsageBetweenGemini
+      : groupKind === '3p'
+        ? this._stmtGroupUsageBetween3p
+        : this._stmtGroupUsageBetweenAll;
+    const row = stmt.get(sIso, eIso, sMs, eMs) || {};
+    const inputTokens = Number(row.input_tokens) || 0;
+    const cachedTokens = Number(row.cached_tokens) || 0;
+    const outputTokens = Number(row.output_tokens) || 0;
+    const totalTokens = Number(row.total_tokens) || 0;
+    const billedTokens = Math.round(inputTokens + cachedTokens * 0.1 + outputTokens * 6);
+    return {
+      turns: Number(row.turns) || 0,
+      inputTokens,
+      cachedTokens,
+      outputTokens,
+      totalTokens,
+      billedTokens,
+      costUsd: Number(row.cost_usd) || 0,
+    };
+  }
+
+  /**
+   * Persist live quota snapshots per model group and quota cycle (weekly & 5h),
+   * keyed by resetTime so each cycle retains its pre-reset token & quota metrics.
+   */
+  recordLiveQuotaSnapshot(liveQuota) {
+    const groups = Array.isArray(liveQuota?.groups) ? liveQuota.groups : [];
+    if (groups.length === 0) return 0;
+    const now = Date.now();
+    let recorded = 0;
+
+    for (const g of groups) {
+      const groupName = String(g.name || '');
+      const groupKind = /claude|gpt|3p/i.test(groupName) ? '3p' : 'gemini';
+      for (const b of g.buckets || []) {
+        const windowKind = b.window === 'weekly' ? 'weekly' : b.window === '5h' ? '5h' : null;
+        if (!windowKind || !b.resetTime) continue;
+        const rem = Number(b.remainingFraction);
+        if (!Number.isFinite(rem) || rem < 0 || rem > 1) continue;
+        const resetMs = Date.parse(b.resetTime);
+        if (!Number.isFinite(resetMs)) continue;
+
+        // Round resetMs slightly so minor timestamp jitter stays in the same cycle
+        const bucketMs = windowKind === 'weekly' ? 3600 * 1000 : 10 * 60 * 1000;
+        const snappedEndMs = Math.round(resetMs / bucketMs) * bucketMs;
+        const windowMs = windowKind === 'weekly' ? 7 * 86400 * 1000 : 5 * 3600 * 1000;
+        const cycleStartMs = snappedEndMs - windowMs;
+        const cycleKey = new Date(snappedEndMs).toISOString().slice(0, 16) + 'Z';
+
+        const usage = this.getGroupUsageBetween(cycleStartMs, Math.min(now + 60000, snappedEndMs), groupKind);
+        const remainingPct = Number((rem * 100).toFixed(2));
+        const usedPct = Number(((1 - rem) * 100).toFixed(2));
+
+        this._stmtUpsertQuotaCycle.run(
+          groupKind,
+          windowKind,
+          cycleKey,
+          groupName,
+          cycleStartMs,
+          snappedEndMs,
+          usedPct,
+          remainingPct,
+          usage.inputTokens,
+          usage.cachedTokens,
+          usage.outputTokens,
+          usage.totalTokens,
+          usage.billedTokens,
+          usage.costUsd,
+          usage.turns,
+          now,
+          now
+        );
+        recorded++;
+      }
+    }
+    return recorded;
+  }
+
+  _buildQuotaSeries(groupKind, windowKind, limit = 16) {
+    const rawRows = this._stmtGetQuotaCycles.all(groupKind, windowKind, limit);
+    const pctDelta = (curr, prev) => {
+      if (!Number.isFinite(curr) || !Number.isFinite(prev) || prev <= 0) return null;
+      return Number((((curr - prev) / prev) * 100).toFixed(1));
+    };
+    const classifyTrend = (deltaPct) => {
+      if (deltaPct == null) return 'insufficient';
+      if (deltaPct <= -5) return 'down';
+      if (deltaPct >= 5) return 'up';
+      return 'same';
+    };
+
+    const cycles = rawRows.map((r) => {
+      const usedPct = Number(r.used_pct) || 0;
+      const totalTokens = Number(r.total_tokens) || 0;
+      const billedTokens = Number(r.billed_tokens) || 0;
+      const costUsd = Number(r.cost_usd) || 0;
+      const lowSample = usedPct < 5;
+      const hasRate = usedPct >= 0.5 && totalTokens > 0;
+      const tokensPerPct = hasRate ? Math.round(totalTokens / usedPct) : null;
+      const billedPerPct = hasRate && billedTokens > 0 ? Math.round(billedTokens / usedPct) : null;
+      const usdPerPct = usedPct >= 0.5 && costUsd > 0 ? Number((costUsd / usedPct).toFixed(4)) : null;
+      const estFullTokens = tokensPerPct != null ? Math.round(tokensPerPct * 100) : null;
+      const estFullUsd = usdPerPct != null ? Number((usdPerPct * 100).toFixed(2)) : null;
+      return {
+        cycleKey: r.cycle_key,
+        groupName: r.group_name || (groupKind === 'gemini' ? 'Gemini' : 'Claude/GPT'),
+        cycleStartMs: Number(r.cycle_start_ms) || 0,
+        cycleEndMs: Number(r.cycle_end_ms) || 0,
+        usedPct,
+        remainingPct: Number(r.remaining_pct) || 0,
+        inputTokens: Number(r.input_tokens) || 0,
+        cachedTokens: Number(r.cached_tokens) || 0,
+        outputTokens: Number(r.output_tokens) || 0,
+        totalTokens,
+        billedTokens,
+        costUsd,
+        turns: Number(r.turns) || 0,
+        samples: Number(r.samples) || 1,
+        lowSample,
+        tokensPerPct,
+        billedPerPct,
+        usdPerPct,
+        estFullTokens,
+        estFullUsd,
+        deltaTokensPct: null,
+        deltaUsdPct: null,
+        updatedAt: Number(r.updated_at) || 0,
+      };
+    });
+
+    // Compute cycle-over-cycle deltas against the nearest prior valid (non-lowSample) cycle
+    for (let i = 0; i < cycles.length; i++) {
+      const curr = cycles[i];
+      if (curr.tokensPerPct == null) continue;
+      for (let j = i + 1; j < cycles.length; j++) {
+        const prev = cycles[j];
+        if (!prev.lowSample && prev.tokensPerPct != null) {
+          curr.deltaTokensPct = pctDelta(curr.tokensPerPct, prev.tokensPerPct);
+          curr.deltaUsdPct = pctDelta(curr.estFullUsd, prev.estFullUsd);
+          break;
+        }
+      }
+    }
+
+    const current = cycles[0] || null;
+    const priorValid = cycles.slice(1).filter((c) => !c.lowSample && c.tokensPerPct != null);
+    const avg = (arr) => (arr.length > 0 ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+
+    const baselineAvgTokensPerPct = priorValid.length > 0
+      ? Math.round(avg(priorValid.map((c) => c.tokensPerPct)))
+      : null;
+    const baselineAvgBilledPerPct = priorValid.length > 0
+      ? Math.round(avg(priorValid.map((c) => c.billedPerPct).filter((v) => v != null)))
+      : null;
+    const priorValidUsd = priorValid.map((c) => c.estFullUsd).filter((v) => v != null);
+    const baselineAvgEstFullUsd = priorValidUsd.length > 0
+      ? Number(avg(priorValidUsd).toFixed(2))
+      : null;
+
+    const vsBaselineTokensPct = current && baselineAvgTokensPerPct
+      ? pctDelta(current.tokensPerPct, baselineAvgTokensPerPct)
+      : null;
+    const vsBaselineBilledPct = current && baselineAvgBilledPerPct
+      ? pctDelta(current.billedPerPct, baselineAvgBilledPerPct)
+      : null;
+    const vsBaselineUsdPct = current && baselineAvgEstFullUsd
+      ? pctDelta(current.estFullUsd, baselineAvgEstFullUsd)
+      : null;
+
+    return {
+      groupKind,
+      windowKind,
+      current,
+      cycles,
+      baselineCount: priorValid.length,
+      baselineAvgTokensPerPct,
+      baselineAvgBilledPerPct,
+      baselineAvgEstFullUsd,
+      vsBaselineTokensPct,
+      vsBaselineBilledPct,
+      vsBaselineUsdPct,
+      trend: classifyTrend(vsBaselineTokensPct),
+      usdTrend: classifyTrend(vsBaselineUsdPct),
+    };
+  }
+
+  getQuotaEfficiencyHistory(limitPerSeries = 16) {
+    return {
+      gemini: {
+        weekly: this._buildQuotaSeries('gemini', 'weekly', limitPerSeries),
+        '5h': this._buildQuotaSeries('gemini', '5h', limitPerSeries),
+      },
+      '3p': {
+        weekly: this._buildQuotaSeries('3p', 'weekly', limitPerSeries),
+        '5h': this._buildQuotaSeries('3p', '5h', limitPerSeries),
+      },
+    };
   }
 
   close() {
