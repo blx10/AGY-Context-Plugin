@@ -31,6 +31,7 @@
   const savedCostRange = localStorage.getItem('context_panel_cost_range');
   const savedCostUnit = localStorage.getItem('context_panel_cost_unit');
   const savedCostBilling = localStorage.getItem('context_panel_cost_billing');
+  const savedAccountFilter = localStorage.getItem('context_panel_account_filter') || 'all';
   const savedMainTab = localStorage.getItem('context_panel_main_tab');
   const savedPlanMode = localStorage.getItem('context_panel_plan_mode');
   const savedCustomWeekly = Number(localStorage.getItem('context_panel_custom_weekly')) || 100;
@@ -58,6 +59,8 @@
     planMode: ['auto', 'free', 'pro', 'ultra', 'custom'].includes(savedPlanMode) ? savedPlanMode : 'auto',
     customWeeklyUsd: Math.max(5, savedCustomWeekly),
     planPickerOpen: false,
+    accountFilter: savedAccountFilter || 'all',
+    accountPickerOpen: false,
     lastConvId: '',
     guidanceHistory: [],
     guidanceHistoryConvId: '',
@@ -71,14 +74,13 @@
   };
 
   function applyFontScale(nextScale, persist = true) {
-    const scale = Number.isFinite(nextScale) && nextScale >= 1
+    const raw = Number.isFinite(nextScale) && nextScale >= 1
       ? Math.min(MAX_FONT_SCALE, nextScale)
       : 1;
+    const scale = Math.round(raw * 1000) / 1000;
     state.fontScale = scale;
     document.documentElement.style.setProperty('--font-scale', String(scale));
     document.documentElement.style.fontSize = `${16 * scale}px`;
-    const badge = $('font-scale-badge');
-    if (badge) badge.textContent = `${scale}×`;
     const upBtn = $('font-scale-up-btn');
     if (upBtn) upBtn.disabled = scale >= MAX_FONT_SCALE;
     const resetBtn = $('font-scale-reset-btn');
@@ -645,6 +647,36 @@
       `
       : '';
 
+    const accounts = Array.isArray(snap?.accounts) ? snap.accounts : [];
+    const activeAcctId = snap?.activeAccount?.id || '';
+    const selectedAcct = state.accountFilter && state.accountFilter !== 'all' ? state.accountFilter : 'all';
+    const selectedAcctObj = selectedAcct !== 'all'
+      ? accounts.find((a) => a.id === selectedAcct) || (snap?.activeAccount?.id === selectedAcct ? snap.activeAccount : null)
+      : null;
+    const acctBtnLabel = selectedAcct === 'all'
+      ? 'Tümü'
+      : (selectedAcctObj?.shortLabel || (selectedAcct.includes('@') ? selectedAcct.split('@')[0] : selectedAcct));
+    const acctBtnTitle = selectedAcct === 'all'
+      ? 'Hesap filtresi: Tüm hesaplar'
+      : `Hesap filtresi: ${selectedAcctObj?.label || selectedAcct}`;
+
+    const accountPickerHtml = state.accountPickerOpen
+      ? `
+        <div class="plan-picker acct-picker" role="group" aria-label="Hesap seçimi">
+          <button type="button" class="plan-opt${selectedAcct === 'all' ? ' on' : ''}" data-set-account="all">Tüm hesaplar</button>
+          ${accounts.map((a) => {
+            const isCur = a.id === activeAcctId;
+            const tip = `${a.label}${a.sessionCount > 0 ? ` · ${a.sessionCount}s · ${fmtUsd(a.totalCostUsd)}` : ''}${isCur ? ' (aktif)' : ''}`;
+            return `<button type="button" class="plan-opt acct-opt${selectedAcct === a.id ? ' on' : ''}" data-set-account="${esc(a.id)}" title="${esc(tip)}">${isCur ? '<span class="acct-dot" aria-hidden="true"></span>' : ''}${esc(a.shortLabel || a.label)}</button>`;
+          }).join('')}
+          ${accounts.length === 0 ? '<span class="plan-picker-note mono">Henüz kayıtlı hesap yok</span>' : ''}
+        </div>
+      `
+      : '';
+
+    const fontUpDisabled = state.fontScale >= MAX_FONT_SCALE ? ' disabled' : '';
+    const fontResetDisabled = state.fontScale <= 1 ? ' disabled' : '';
+
     strip.classList.remove('hidden');
     strip.innerHTML = `
       <div class="lq-top-bar">
@@ -653,12 +685,21 @@
             <span>Plan: ${esc(plan.label)}</span>
             <span class="plan-tag">(${esc(plan.tag)}) ▾</span>
           </button>
+          <button type="button" class="plan-btn acct-btn${selectedAcct !== 'all' ? ' is-filtered' : ''}" data-toggle-account-picker aria-expanded="${state.accountPickerOpen}" title="${esc(acctBtnTitle)}">
+            <span class="acct-btn-label">${esc(acctBtnLabel)}</span>
+            <span class="plan-tag">▾</span>
+          </button>
           ${isPaygActive && cardsHtml ? '<span class="payg-pill">API · PAYG</span>' : ''}
-          ${fetchedLabel ? `<span class="mono">${esc(fetchedLabel)}</span>` : ''}
+          ${fetchedLabel ? `<span class="lq-time mono">${esc(fetchedLabel)}</span>` : ''}
         </div>
-        <button type="button" class="lq-refresh-btn" data-refresh-live-quota title="Refresh live quota from agy usage">↻</button>
+        <div class="lq-top-right">
+          <button type="button" id="font-scale-up-btn" class="lq-font-btn is-bold" title="Yazı boyutunu 1.5× büyüt" aria-label="Yazı boyutunu büyüt"${fontUpDisabled}>A</button>
+          <button type="button" id="font-scale-reset-btn" class="lq-font-btn is-normal" title="Yazı boyutunu sıfırla" aria-label="Yazı boyutunu sıfırla"${fontResetDisabled}>A</button>
+          <button type="button" class="lq-refresh-btn" data-refresh-live-quota title="Refresh live quota from agy usage">↻</button>
+        </div>
       </div>
       ${pickerHtml}
+      ${accountPickerHtml}
       ${cardsHtml ? `<div class="quota-bar">${cardsHtml}</div>` : paygBannerHtml}
     `;
   }
@@ -1085,9 +1126,12 @@
       `)
       .join('');
 
+    const selAcct = state.accountFilter && state.accountFilter !== 'all' ? state.accountFilter : 'all';
+    const acctObj = selAcct !== 'all' ? (snap?.accounts || []).find((a) => a.id === selAcct) : null;
+    const acctNote = selAcct === 'all' ? 'Tüm hesaplar' : (acctObj?.shortLabel || selAcct);
     const footerNote = isPayg
-      ? 'Pay-as-you-go API · Kotalı plan istatistiklerinden ayrı tutulur · Local SQLite'
-      : `Plan: ${plan.label} (${plan.tag}) · Kotalı plan · Local SQLite history`;
+      ? `Pay-as-you-go API · ${acctNote} · Kotalı plan istatistiklerinden ayrı`
+      : `Plan: ${plan.label} (${plan.tag}) · ${acctNote} · Local SQLite`;
 
     body.innerHTML = `
       ${controlsHtml}
@@ -1822,6 +1866,7 @@
     const qs = new URLSearchParams();
     if (conv) qs.set('conversationId', conv);
     if (isHosted) qs.set('hosted', '1');
+    if (state.accountFilter && state.accountFilter !== 'all') qs.set('account', state.accountFilter);
     if (state.workspaces.length) qs.set('workspaces', state.workspaces.join('|'));
     if (!force && state.etag) qs.set('etag', state.etag);
 
@@ -1882,7 +1927,29 @@
     if (planToggle) {
       e.stopPropagation();
       state.planPickerOpen = !state.planPickerOpen;
+      if (state.planPickerOpen) state.accountPickerOpen = false;
       if (state.snap) renderLiveQuota(state.snap);
+      return;
+    }
+    const acctToggle = e.target.closest('[data-toggle-account-picker]');
+    if (acctToggle) {
+      e.stopPropagation();
+      state.accountPickerOpen = !state.accountPickerOpen;
+      if (state.accountPickerOpen) state.planPickerOpen = false;
+      if (state.snap) renderLiveQuota(state.snap);
+      return;
+    }
+    const setAcctBtn = e.target.closest('[data-set-account]');
+    if (setAcctBtn) {
+      e.stopPropagation();
+      state.accountFilter = setAcctBtn.dataset.setAccount || 'all';
+      state.accountPickerOpen = false;
+      state.etag = '';
+      try {
+        localStorage.setItem('context_panel_account_filter', state.accountFilter);
+      } catch {}
+      if (state.snap) renderLiveQuota(state.snap);
+      poll(true);
       return;
     }
     const setPlanBtn = e.target.closest('[data-set-plan]');
@@ -1921,11 +1988,13 @@
     }
     const fontUpBtn = e.target.closest('#font-scale-up-btn');
     if (fontUpBtn && !fontUpBtn.disabled) {
-      applyFontScale(state.fontScale * 2, true);
+      e.stopPropagation();
+      applyFontScale(state.fontScale * 1.5, true);
       return;
     }
     const fontResetBtn = e.target.closest('#font-scale-reset-btn');
     if (fontResetBtn && !fontResetBtn.disabled) {
+      e.stopPropagation();
       applyFontScale(1, true);
       return;
     }
@@ -1966,12 +2035,17 @@
       (async () => {
         try {
           const f = window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch;
-          const res = await f('/api/live-quota?refresh=1');
+          const acctQs = state.accountFilter && state.accountFilter !== 'all'
+            ? `&account=${encodeURIComponent(state.accountFilter)}`
+            : '';
+          const res = await f(`/api/live-quota?refresh=1${acctQs}`);
           const payload = await res.json();
-          if (payload?.liveQuota && state.snap) {
+          if (state.snap) {
             state.snap = {
               ...state.snap,
-              liveQuota: payload.liveQuota,
+              activeAccount: payload.activeAccount ?? state.snap.activeAccount,
+              accounts: payload.accounts || state.snap.accounts,
+              liveQuota: payload.liveQuota ?? state.snap.liveQuota,
               quotaCalibration: payload.quotaCalibration || state.snap.quotaCalibration,
               quotaHistory: payload.quotaHistory || state.snap.quotaHistory,
             };

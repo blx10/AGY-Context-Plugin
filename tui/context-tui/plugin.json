@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "context-tui",
   "displayName": "Context TUI",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Terminal UI context window, prompt cache, API-equivalent cost, Caveman savings, and live Antigravity quota inspector for agy CLI.",
   "author": "blx10",
   "homepage": "https://github.com/blx10/AGY-Context-Plugin",

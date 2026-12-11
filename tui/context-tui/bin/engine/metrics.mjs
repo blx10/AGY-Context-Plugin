@@ -115,8 +115,11 @@ export function detectSourceFromAppData(appData) {
 // ---------------------------------------------------------------------------
 
 const LIVE_QUOTA_TTL_MS = 60_000;
+const ACTIVE_ACCOUNT_TTL_MS = 60_000;
 let liveQuotaCache = { data: null, fetchedAtMs: 0, error: null };
 let liveQuotaInFlight = null;
+let activeAccountCache = { data: null, fetchedAtMs: 0 };
+let activeAccountInFlight = null;
 
 function liveQuotaCacheFile() {
   return join(getSidecarDataDir(), 'live_quota_cache.json');
@@ -191,6 +194,48 @@ export function parseAgyUsageJson(stdout) {
     description: String(data.description || ''),
     groups,
   };
+}
+
+export function parseAgyLoginStatus(stdout) {
+  const raw = String(stdout || '').trim();
+  if (!raw) return null;
+  const emailMatch = raw.match(/\b([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/);
+  if (emailMatch) {
+    const email = emailMatch[1];
+    return { id: email.toLowerCase(), label: email, shortLabel: email.split('@')[0] };
+  }
+  const signedMatch = raw.match(/signed in as\s+([^\n(]+)/i);
+  if (signedMatch) {
+    const label = signedMatch[1].trim();
+    if (label) {
+      return { id: label.toLowerCase(), label, shortLabel: label.includes('@') ? label.split('@')[0] : label };
+    }
+  }
+  return null;
+}
+
+export function fetchActiveAccount(force = false, timeoutMs = 5000) {
+  const now = Date.now();
+  if (!force && activeAccountCache.fetchedAtMs > 0 && now - activeAccountCache.fetchedAtMs < ACTIVE_ACCOUNT_TTL_MS) {
+    return Promise.resolve(activeAccountCache.data);
+  }
+  if (activeAccountInFlight) return activeAccountInFlight;
+
+  const bin = resolveAgyBin();
+  activeAccountInFlight = new Promise((resolve) => {
+    execFile(bin, ['login', '--status'], { timeout: timeoutMs, maxBuffer: 64 * 1024 }, (err, stdout, stderr) => {
+      activeAccountInFlight = null;
+      const parsed = parseAgyLoginStatus(`${stdout || ''}\n${stderr || ''}`);
+      if (parsed) {
+        activeAccountCache = { data: parsed, fetchedAtMs: Date.now() };
+        resolve(parsed);
+        return;
+      }
+      if (!err) activeAccountCache = { data: activeAccountCache.data, fetchedAtMs: Date.now() };
+      resolve(activeAccountCache.data);
+    });
+  });
+  return activeAccountInFlight;
 }
 
 export function fetchLiveQuota(force = false, timeoutMs = 8000) {
@@ -605,10 +650,17 @@ export async function loadContextSnapshot({
   }
 
   const costStore = getCostStore();
+  const activeAccount = await fetchActiveAccount(forceLiveQuota).catch(() => null);
+  if (activeAccount?.id) {
+    try {
+      costStore.recordAccount(activeAccount.id, activeAccount.label);
+    } catch {}
+  }
   if (snap.transcriptStats?.activeSize >= 0) {
     try {
       costStore.upsertSessionUsage({
         conversationId: conv,
+        accountId: activeAccount?.id || '',
         transcriptMtime: snap.transcriptStats.activeMtime,
         transcriptSize: snap.transcriptStats.activeSize,
         pricingVersion: snap.cost?.pricingVersion || '',
@@ -630,11 +682,12 @@ export async function loadContextSnapshot({
   const liveQuota = includeLiveQuota ? await fetchLiveQuota(forceLiveQuota) : liveQuotaCache.data;
   if (liveQuota) {
     try {
-      costStore.recordLiveQuotaSnapshot(liveQuota);
+      costStore.recordLiveQuotaSnapshot(liveQuota, activeAccount?.id || '');
     } catch {}
   }
-  const totalCost = costStore.getTotalUsageSummary(snap.cost?.currency || 'USD');
-  const quotaHistory = costStore.getQuotaEfficiencyHistory(16);
+  const totalCost = costStore.getTotalUsageSummary(snap.cost?.currency || 'USD', 'all');
+  const quotaHistory = costStore.getQuotaEfficiencyHistory(16, 'all');
+  const accounts = costStore.listAccounts();
   const efficiency = computeEfficiencyAndGuidance(snap);
   const guidanceHistory = recordGuidanceHistory(snap, efficiency.tips);
   const sessionCostSummary = buildSessionCostSummary(snap, 'all');
@@ -645,6 +698,8 @@ export async function loadContextSnapshot({
   return {
     ...snap,
     source: detectSourceFromAppData(appData),
+    activeAccount,
+    accounts,
     totalCost,
     liveQuota,
     quotaHistory,

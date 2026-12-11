@@ -74,48 +74,6 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-/* Sticky Top Font-Size Toolbar (fixed px so Reset is always reachable at 2x/4x/8x) */
-.font-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 50;
-  max-width: 680px;
-  margin: 0 auto;
-  padding: 6px 12px 2px;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 5px;
-  background: color-mix(in srgb, var(--cx-bg) 88%, transparent);
-  backdrop-filter: blur(6px);
-  font-size: 12px;
-  line-height: 1.2;
-}
-.font-scale-badge {
-  font-size: 11px;
-  color: var(--cx-fg-muted);
-  padding: 1px 5px;
-}
-.font-ctrl-btn {
-  border: 1px solid var(--cx-border);
-  background: var(--cx-surface);
-  color: var(--cx-fg);
-  border-radius: 5px;
-  padding: 3px 8px;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.2;
-  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), opacity 140ms var(--ease-out);
-}
-.font-ctrl-btn:hover:not(:disabled) {
-  border-color: var(--cx-primary);
-  background: var(--cx-surface-2);
-}
-.font-ctrl-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
 .hidden { display: none !important; }
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
@@ -199,8 +157,72 @@ button { cursor: pointer; }
 .lq-top-left {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
+  flex-wrap: nowrap;
+}
+.lq-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.lq-time {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.acct-btn {
+  max-width: 108px;
+}
+.acct-btn.is-filtered {
+  border-color: color-mix(in srgb, var(--cx-primary) 55%, var(--cx-border));
+}
+.acct-btn-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acct-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.acct-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--tone-good);
+  flex-shrink: 0;
+}
+.lq-font-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 1px solid var(--cx-border);
+  background: var(--cx-surface);
+  color: var(--cx-fg);
+  font-size: 12px;
+  line-height: 1;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), opacity 140ms var(--ease-out);
+}
+.lq-font-btn.is-bold {
+  font-weight: 800;
+}
+.lq-font-btn.is-normal {
+  font-weight: 400;
+  color: var(--cx-fg-2);
+}
+.lq-font-btn:hover:not(:disabled) {
+  border-color: var(--cx-primary);
+  background: var(--cx-surface-2);
+}
+.lq-font-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 .plan-btn {
   display: inline-flex;

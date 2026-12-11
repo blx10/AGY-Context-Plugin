@@ -70,10 +70,13 @@ const updater = createUpdater({
 });
 const SYNC_INTERVAL_MS = 30_000;
 const LIVE_QUOTA_TTL_MS = 60_000;
+const ACTIVE_ACCOUNT_TTL_MS = 60_000;
 let lastHistorySyncAt = 0;
 let historySyncInFlight = false;
 let liveQuotaCache = { data: null, fetchedAtMs: 0, error: null };
 let liveQuotaInFlight = null;
+let activeAccountCache = { data: null, fetchedAtMs: 0 };
+let activeAccountInFlight = null;
 
 function resolveAgyBin() {
   const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
@@ -126,6 +129,61 @@ function parseAgyUsageJson(stdout) {
   };
 }
 
+function parseAgyLoginStatus(stdout) {
+  const raw = String(stdout || '').trim();
+  if (!raw) return null;
+  const emailMatch = raw.match(/\b([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/);
+  if (emailMatch) {
+    const email = emailMatch[1];
+    return {
+      id: email.toLowerCase(),
+      label: email,
+      shortLabel: email.split('@')[0],
+    };
+  }
+  const signedMatch = raw.match(/signed in as\s+([^\n(]+)/i);
+  if (signedMatch) {
+    const label = signedMatch[1].trim();
+    if (label) {
+      return {
+        id: label.toLowerCase(),
+        label,
+        shortLabel: label.includes('@') ? label.split('@')[0] : label,
+      };
+    }
+  }
+  return null;
+}
+
+function fetchActiveAccount(force = false) {
+  const now = Date.now();
+  if (!force && activeAccountCache.fetchedAtMs > 0 && now - activeAccountCache.fetchedAtMs < ACTIVE_ACCOUNT_TTL_MS) {
+    return Promise.resolve(activeAccountCache.data);
+  }
+  if (activeAccountInFlight) return activeAccountInFlight;
+
+  const bin = resolveAgyBin();
+  activeAccountInFlight = new Promise((resolve) => {
+    execFile(bin, ['login', '--status'], { timeout: 6_000, maxBuffer: 64 * 1024 }, (err, stdout, stderr) => {
+      activeAccountInFlight = null;
+      const parsed = parseAgyLoginStatus(`${stdout || ''}\n${stderr || ''}`);
+      if (parsed) {
+        activeAccountCache = { data: parsed, fetchedAtMs: Date.now() };
+        try {
+          costStore.recordAccount(parsed.id, parsed.label);
+        } catch {}
+        resolve(parsed);
+        return;
+      }
+      if (!err) {
+        activeAccountCache = { data: activeAccountCache.data, fetchedAtMs: Date.now() };
+      }
+      resolve(activeAccountCache.data);
+    });
+  });
+  return activeAccountInFlight;
+}
+
 function fetchLiveQuota(force = false) {
   const now = Date.now();
   if (!force && liveQuotaCache.data && now - liveQuotaCache.fetchedAtMs < LIVE_QUOTA_TTL_MS) {
@@ -135,7 +193,7 @@ function fetchLiveQuota(force = false) {
 
   const bin = resolveAgyBin();
   liveQuotaInFlight = new Promise((resolve) => {
-    execFile(bin, ['usage', '--json'], { timeout: 12_000, maxBuffer: 512 * 1024 }, (err, stdout, stderr) => {
+    execFile(bin, ['usage', '--json'], { timeout: 12_000, maxBuffer: 512 * 1024 }, async (err, stdout, stderr) => {
       liveQuotaInFlight = null;
       const combinedErr = `${stdout || ''} ${stderr || ''} ${err?.message || ''}`;
       if (!err && stdout) {
@@ -143,8 +201,9 @@ function fetchLiveQuota(force = false) {
           const parsed = parseAgyUsageJson(stdout);
           if (parsed) {
             liveQuotaCache = { data: parsed, fetchedAtMs: Date.now(), error: null };
+            const acct = activeAccountCache.data || await fetchActiveAccount(false);
             try {
-              costStore.recordLiveQuotaSnapshot(parsed);
+              costStore.recordLiveQuotaSnapshot(parsed, acct?.id || '');
             } catch {}
             resolve(parsed);
             return;
@@ -171,9 +230,9 @@ function fetchLiveQuota(force = false) {
   return liveQuotaInFlight;
 }
 
-fetchLiveQuota(false);
+fetchActiveAccount(false).finally(() => fetchLiveQuota(false));
 
-function computeQuotaCalibration(liveQuota) {
+function computeQuotaCalibration(liveQuota, accountId = 'all') {
   const defaultRes = {
     detectedPlan: 'Pro',
     weeklyBudgetUsd: 100,
@@ -199,7 +258,7 @@ function computeQuotaCalibration(liveQuota) {
 
       if (b.window === 'weekly') {
         const startMs = resetMs - 7 * 86400 * 1000;
-        const usd = costStore.getGroupCostSince(startMs, kind);
+        const usd = costStore.getGroupCostSince(startMs, kind, accountId);
         if (usd >= 0.1) {
           const est100 = Math.min(2500, Math.max(10, usd / usedFrac));
           weeklySamples.push({
@@ -210,7 +269,7 @@ function computeQuotaCalibration(liveQuota) {
         }
       } else if (b.window === '5h') {
         const startMs = resetMs - 5 * 3600 * 1000;
-        const usd = costStore.getGroupCostSince(startMs, kind);
+        const usd = costStore.getGroupCostSince(startMs, kind, accountId);
         if (usd >= 0.05) {
           const est100 = Math.min(500, Math.max(2, usd / usedFrac));
           fiveHourSamples.push({
@@ -309,10 +368,19 @@ app.api(
       return { conversationId: conv, found: false };
     }
 
+    const requestedAccount = typeof data.account === 'string' ? data.account.trim().toLowerCase() : 'all';
+    const selectedAccount = requestedAccount && requestedAccount !== 'all' ? requestedAccount : 'all';
+
+    if (Date.now() - activeAccountCache.fetchedAtMs >= ACTIVE_ACCOUNT_TTL_MS) {
+      fetchActiveAccount(false);
+    }
+    const activeAccount = activeAccountCache.data || null;
+
     if (snap.transcriptStats?.activeSize >= 0) {
       try {
         costStore.upsertSessionUsage({
           conversationId: conv,
+          accountId: activeAccount?.id || '',
           transcriptMtime: snap.transcriptStats.activeMtime,
           transcriptSize: snap.transcriptStats.activeSize,
           pricingVersion: snap.cost?.pricingVersion || '',
@@ -324,14 +392,16 @@ app.api(
       } catch {}
     }
     scheduleHistorySync();
-updater.checkAndAutoUpdate({ autoUpdate: !AUTO_UPDATE_ENV_DISABLED }).catch(() => {});
+    updater.checkAndAutoUpdate({ autoUpdate: !AUTO_UPDATE_ENV_DISABLED }).catch(() => {});
     if (!liveQuotaCache.data || Date.now() - liveQuotaCache.fetchedAtMs >= LIVE_QUOTA_TTL_MS) {
       fetchLiveQuota(false);
     }
     const liveQuota = liveQuotaCache.data;
-    const quotaCalibration = computeQuotaCalibration(liveQuota);
-    const totalCost = costStore.getTotalUsageSummary(snap.cost?.currency || 'USD');
-    const quotaHistory = costStore.getQuotaEfficiencyHistory(16);
+    const calAccount = selectedAccount === 'all' ? (activeAccount?.id || 'all') : selectedAccount;
+    const quotaCalibration = computeQuotaCalibration(liveQuota, calAccount);
+    const totalCost = costStore.getTotalUsageSummary(snap.cost?.currency || 'USD', selectedAccount);
+    const quotaHistory = costStore.getQuotaEfficiencyHistory(16, selectedAccount);
+    const accounts = costStore.listAccounts();
 
     const subSig = snap.details.spawnedSubagents
       .map((s) => `${s.conversationId || ''}:${s.stats?.steps || 0}`)
@@ -341,6 +411,9 @@ updater.checkAndAutoUpdate({ autoUpdate: !AUTO_UPDATE_ENV_DISABLED }).catch(() =
       .join(',');
     const etag = [
       conv,
+      selectedAccount,
+      activeAccount?.id || '',
+      accounts.map((a) => `${a.id}:${a.sessionCount}`).join(','),
       snap.contextLimit,
       snap.model?.id || '',
       snap.billing?.mode || 'quota',
@@ -383,7 +456,17 @@ updater.checkAndAutoUpdate({ autoUpdate: !AUTO_UPDATE_ENV_DISABLED }).catch(() =
       return { conversationId: conv, found: true, unchanged: true, etag };
     }
 
-    return { ...snap, totalCost, liveQuota, quotaCalibration, quotaHistory, etag };
+    return {
+      ...snap,
+      activeAccount,
+      selectedAccount,
+      accounts,
+      totalCost,
+      liveQuota,
+      quotaCalibration,
+      quotaHistory,
+      etag,
+    };
   },
   'GET'
 );
@@ -392,11 +475,19 @@ app.api(
   '/api/live-quota',
   async (data) => {
     const force = data.refresh === '1' || data.refresh === 'true';
+    const requestedAccount = typeof data.account === 'string' ? data.account.trim().toLowerCase() : 'all';
+    const selectedAccount = requestedAccount && requestedAccount !== 'all' ? requestedAccount : 'all';
+    const activeAccount = await fetchActiveAccount(force);
     const liveQuota = await fetchLiveQuota(force);
-    const quotaCalibration = computeQuotaCalibration(liveQuota);
-    const quotaHistory = costStore.getQuotaEfficiencyHistory(16);
+    const calAccount = selectedAccount === 'all' ? (activeAccount?.id || 'all') : selectedAccount;
+    const quotaCalibration = computeQuotaCalibration(liveQuota, calAccount);
+    const quotaHistory = costStore.getQuotaEfficiencyHistory(16, selectedAccount);
+    const accounts = costStore.listAccounts();
     return {
       ok: Boolean(liveQuota),
+      activeAccount,
+      selectedAccount,
+      accounts,
       liveQuota,
       quotaCalibration,
       quotaHistory,

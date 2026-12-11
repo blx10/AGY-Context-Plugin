@@ -24,8 +24,16 @@ export class CostStore {
       PRAGMA busy_timeout = 3000;
       PRAGMA foreign_keys = ON;
 
+      CREATE TABLE IF NOT EXISTS accounts (
+        account_id TEXT PRIMARY KEY,
+        label TEXT NOT NULL DEFAULT '',
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS sessions (
         conversation_id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL DEFAULT '',
         transcript_mtime REAL NOT NULL,
         transcript_size INTEGER NOT NULL,
         pricing_version TEXT NOT NULL,
@@ -65,6 +73,7 @@ export class CostStore {
       );
 
       CREATE TABLE IF NOT EXISTS quota_cycles (
+        account_id TEXT NOT NULL DEFAULT '',
         group_kind TEXT NOT NULL,
         window_kind TEXT NOT NULL,
         cycle_key TEXT NOT NULL,
@@ -83,19 +92,71 @@ export class CostStore {
         samples INTEGER NOT NULL DEFAULT 1,
         first_seen_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
-        PRIMARY KEY (group_kind, window_kind, cycle_key)
+        PRIMARY KEY (account_id, group_kind, window_kind, cycle_key)
       );
       CREATE INDEX IF NOT EXISTS idx_quota_cycles_lookup
         ON quota_cycles (group_kind, window_kind, cycle_end_ms DESC);
     `);
 
     const cols = new Set(this.db.prepare('PRAGMA table_info(sessions)').all().map((r) => r.name));
+    if (!cols.has('account_id')) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN account_id TEXT NOT NULL DEFAULT ''");
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_account ON sessions (account_id)');
     if (!cols.has('caveman_saved_tokens')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN caveman_saved_tokens INTEGER NOT NULL DEFAULT 0');
     }
     if (!cols.has('caveman_saved_usd')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN caveman_saved_usd REAL NOT NULL DEFAULT 0');
     }
+
+    // Migrate quota_cycles to composite PK (account_id, group_kind, window_kind, cycle_key)
+    const qcCols = new Set(this.db.prepare('PRAGMA table_info(quota_cycles)').all().map((r) => r.name));
+    if (!qcCols.has('account_id')) {
+      this.db.exec(`
+        BEGIN IMMEDIATE;
+        CREATE TABLE quota_cycles_v4 (
+          account_id TEXT NOT NULL DEFAULT '',
+          group_kind TEXT NOT NULL,
+          window_kind TEXT NOT NULL,
+          cycle_key TEXT NOT NULL,
+          group_name TEXT NOT NULL DEFAULT '',
+          cycle_start_ms INTEGER NOT NULL,
+          cycle_end_ms INTEGER NOT NULL,
+          used_pct REAL NOT NULL DEFAULT 0,
+          remaining_pct REAL NOT NULL DEFAULT 100,
+          input_tokens INTEGER NOT NULL DEFAULT 0,
+          cached_tokens INTEGER NOT NULL DEFAULT 0,
+          output_tokens INTEGER NOT NULL DEFAULT 0,
+          total_tokens INTEGER NOT NULL DEFAULT 0,
+          billed_tokens INTEGER NOT NULL DEFAULT 0,
+          cost_usd REAL NOT NULL DEFAULT 0,
+          turns INTEGER NOT NULL DEFAULT 0,
+          samples INTEGER NOT NULL DEFAULT 1,
+          first_seen_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (account_id, group_kind, window_kind, cycle_key)
+        );
+        INSERT INTO quota_cycles_v4 (
+          account_id, group_kind, window_kind, cycle_key, group_name,
+          cycle_start_ms, cycle_end_ms, used_pct, remaining_pct,
+          input_tokens, cached_tokens, output_tokens, total_tokens, billed_tokens,
+          cost_usd, turns, samples, first_seen_at, updated_at
+        )
+        SELECT
+          '', group_kind, window_kind, cycle_key, group_name,
+          cycle_start_ms, cycle_end_ms, used_pct, remaining_pct,
+          input_tokens, cached_tokens, output_tokens, total_tokens, billed_tokens,
+          cost_usd, turns, samples, first_seen_at, updated_at
+        FROM quota_cycles;
+        DROP TABLE quota_cycles;
+        ALTER TABLE quota_cycles_v4 RENAME TO quota_cycles;
+        CREATE INDEX IF NOT EXISTS idx_quota_cycles_lookup
+          ON quota_cycles (group_kind, window_kind, cycle_end_ms DESC);
+        COMMIT;
+      `);
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_quota_cycles_account ON quota_cycles (account_id, group_kind, window_kind, cycle_end_ms DESC)');
 
     // Migrate session_models to composite PK (conversation_id, model_id, billing_mode) while preserving history
     const modelCols = new Set(this.db.prepare('PRAGMA table_info(session_models)').all().map((r) => r.name));
@@ -183,21 +244,53 @@ export class CostStore {
       } catch {}
     }
 
+    this._stmtUpsertAccount = this.db.prepare(`
+      INSERT INTO accounts (account_id, label, first_seen_at, last_seen_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(account_id) DO UPDATE SET
+        label = CASE WHEN excluded.label != '' THEN excluded.label ELSE accounts.label END,
+        last_seen_at = excluded.last_seen_at
+    `);
+    this._stmtListAccounts = this.db.prepare(`
+      SELECT
+        a.account_id AS id,
+        a.label AS label,
+        a.last_seen_at AS last_seen_at,
+        COALESCE(s.session_count, 0) AS session_count,
+        COALESCE(s.total_cost_usd, 0) AS total_cost_usd
+      FROM (
+        SELECT account_id, label, last_seen_at FROM accounts
+        UNION
+        SELECT DISTINCT account_id, account_id AS label, 0 AS last_seen_at
+        FROM sessions WHERE account_id != '' AND account_id NOT IN (SELECT account_id FROM accounts)
+        UNION
+        SELECT DISTINCT account_id, account_id AS label, 0 AS last_seen_at
+        FROM quota_cycles WHERE account_id != '' AND account_id NOT IN (SELECT account_id FROM accounts)
+      ) a
+      LEFT JOIN (
+        SELECT account_id, COUNT(*) AS session_count, COALESCE(SUM(cost_usd), 0) AS total_cost_usd
+        FROM sessions WHERE turns > 0 AND account_id != ''
+        GROUP BY account_id
+      ) s ON s.account_id = a.account_id
+      ORDER BY a.last_seen_at DESC, s.session_count DESC, a.account_id ASC
+    `);
+
     this._stmtGetSig = this.db.prepare(
-      'SELECT transcript_mtime, transcript_size, pricing_version FROM sessions WHERE conversation_id = ?'
+      'SELECT account_id, transcript_mtime, transcript_size, pricing_version FROM sessions WHERE conversation_id = ?'
     );
     this._stmtAllSigs = this.db.prepare(
-      'SELECT conversation_id, transcript_mtime, transcript_size, pricing_version FROM sessions'
+      'SELECT conversation_id, account_id, transcript_mtime, transcript_size, pricing_version FROM sessions'
     );
     this._stmtUpsertSession = this.db.prepare(`
       INSERT INTO sessions (
-        conversation_id, transcript_mtime, transcript_size, pricing_version,
+        conversation_id, account_id, transcript_mtime, transcript_size, pricing_version,
         turns, input_tokens, cached_tokens, output_tokens, total_tokens,
         cost_usd, input_cost_usd, cached_cost_usd, output_cost_usd,
         caveman_saved_tokens, caveman_saved_usd,
         last_step_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(conversation_id) DO UPDATE SET
+        account_id = CASE WHEN sessions.account_id != '' THEN sessions.account_id ELSE excluded.account_id END,
         transcript_mtime = excluded.transcript_mtime,
         transcript_size = excluded.transcript_size,
         pricing_version = excluded.pricing_version,
@@ -214,6 +307,9 @@ export class CostStore {
         caveman_saved_usd = excluded.caveman_saved_usd,
         last_step_at = excluded.last_step_at,
         updated_at = excluded.updated_at
+    `);
+    this._stmtTagSessionAccount = this.db.prepare(`
+      UPDATE sessions SET account_id = ?, updated_at = ? WHERE conversation_id = ? AND account_id = ''
     `);
     this._stmtDeleteModels = this.db.prepare('DELETE FROM session_models WHERE conversation_id = ?');
     this._stmtInsertModel = this.db.prepare(`
@@ -246,31 +342,35 @@ export class CostStore {
       END)
     `;
 
+    const acctFilter = `(? = '' OR s.account_id = ?)`;
+
     this._stmtSummaryByMode = this.db.prepare(`
       SELECT ${modelSummaryCols}
       FROM session_models m
-      WHERE m.turns > 0 AND m.billing_mode = ?
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = ? AND ${acctFilter}
     `);
     this._stmtSummaryByModeSince = this.db.prepare(`
       SELECT ${modelSummaryCols}
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = ? AND ${sinceFilter('s.')}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = ? AND ${acctFilter} AND ${sinceFilter('s.')}
     `);
     this._stmtByModelByMode = this.db.prepare(`
       SELECT
-        model_id AS id,
-        MAX(model_label) AS label,
-        COUNT(DISTINCT conversation_id) AS sessions,
-        COALESCE(SUM(turns), 0) AS turns,
-        COALESCE(SUM(input_tokens), 0) AS input_tokens,
-        COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-        COALESCE(SUM(output_tokens), 0) AS output_tokens,
-        COALESCE(SUM(total_tokens), 0) AS total_tokens,
-        COALESCE(SUM(cost_usd), 0) AS cost_usd
-      FROM session_models
-      WHERE turns > 0 AND billing_mode = ?
-      GROUP BY model_id
+        m.model_id AS id,
+        MAX(m.model_label) AS label,
+        COUNT(DISTINCT m.conversation_id) AS sessions,
+        COALESCE(SUM(m.turns), 0) AS turns,
+        COALESCE(SUM(m.input_tokens), 0) AS input_tokens,
+        COALESCE(SUM(m.cached_tokens), 0) AS cached_tokens,
+        COALESCE(SUM(m.output_tokens), 0) AS output_tokens,
+        COALESCE(SUM(m.total_tokens), 0) AS total_tokens,
+        COALESCE(SUM(m.cost_usd), 0) AS cost_usd
+      FROM session_models m
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = ? AND ${acctFilter}
+      GROUP BY m.model_id
       ORDER BY cost_usd DESC, total_tokens DESC
     `);
     this._stmtByModelByModeSince = this.db.prepare(`
@@ -286,7 +386,7 @@ export class CostStore {
         COALESCE(SUM(m.cost_usd), 0) AS cost_usd
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = ? AND ${sinceFilter('s.')}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = ? AND ${acctFilter} AND ${sinceFilter('s.')}
       GROUP BY m.model_id
       ORDER BY cost_usd DESC, total_tokens DESC
     `);
@@ -294,20 +394,20 @@ export class CostStore {
       SELECT COALESCE(SUM(m.cost_usd), 0) AS cost_usd
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${sinceFilter('s.')}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${acctFilter} AND ${sinceFilter('s.')}
     `);
     this._stmtGroupCostSince3p = this.db.prepare(`
       SELECT COALESCE(SUM(m.cost_usd), 0) AS cost_usd
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${sinceFilter('s.')}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${acctFilter} AND ${sinceFilter('s.')}
         AND (LOWER(m.model_id) LIKE 'claude%' OR LOWER(m.model_id) LIKE 'gpt%' OR LOWER(m.model_id) LIKE 'o1%' OR LOWER(m.model_id) LIKE 'o3%' OR LOWER(m.model_id) LIKE 'o4%')
     `);
     this._stmtGroupCostSinceGemini = this.db.prepare(`
       SELECT COALESCE(SUM(m.cost_usd), 0) AS cost_usd
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${sinceFilter('s.')}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${acctFilter} AND ${sinceFilter('s.')}
         AND NOT (LOWER(m.model_id) LIKE 'claude%' OR LOWER(m.model_id) LIKE 'gpt%' OR LOWER(m.model_id) LIKE 'o1%' OR LOWER(m.model_id) LIKE 'o3%' OR LOWER(m.model_id) LIKE 'o4%')
     `);
 
@@ -332,29 +432,29 @@ export class CostStore {
       SELECT ${groupUsageCols}
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${betweenFilter}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${acctFilter} AND ${betweenFilter}
     `);
     this._stmtGroupUsageBetween3p = this.db.prepare(`
       SELECT ${groupUsageCols}
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${betweenFilter} AND ${is3pExpr}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${acctFilter} AND ${betweenFilter} AND ${is3pExpr}
     `);
     this._stmtGroupUsageBetweenGemini = this.db.prepare(`
       SELECT ${groupUsageCols}
       FROM session_models m
       JOIN sessions s ON s.conversation_id = m.conversation_id
-      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${betweenFilter} AND NOT ${is3pExpr}
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${acctFilter} AND ${betweenFilter} AND NOT ${is3pExpr}
     `);
 
     this._stmtUpsertQuotaCycle = this.db.prepare(`
       INSERT INTO quota_cycles (
-        group_kind, window_kind, cycle_key, group_name,
+        account_id, group_kind, window_kind, cycle_key, group_name,
         cycle_start_ms, cycle_end_ms, used_pct, remaining_pct,
         input_tokens, cached_tokens, output_tokens, total_tokens, billed_tokens,
         cost_usd, turns, samples, first_seen_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-      ON CONFLICT(group_kind, window_kind, cycle_key) DO UPDATE SET
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      ON CONFLICT(account_id, group_kind, window_kind, cycle_key) DO UPDATE SET
         group_name = excluded.group_name,
         cycle_start_ms = excluded.cycle_start_ms,
         cycle_end_ms = excluded.cycle_end_ms,
@@ -373,10 +473,39 @@ export class CostStore {
     this._stmtGetQuotaCycles = this.db.prepare(`
       SELECT *
       FROM quota_cycles
-      WHERE group_kind = ? AND window_kind = ?
+      WHERE (? = '' OR account_id = ?) AND group_kind = ? AND window_kind = ?
       ORDER BY cycle_end_ms DESC
       LIMIT ?
     `);
+  }
+
+  _normalizeAccountFilter(accountId) {
+    const s = String(accountId || '').trim().toLowerCase();
+    return !s || s === 'all' ? '' : s;
+  }
+
+  recordAccount(accountId, label = '') {
+    const id = this._normalizeAccountFilter(accountId);
+    if (!id) return false;
+    const now = Date.now();
+    this._stmtUpsertAccount.run(id, String(label || id).trim(), now, now);
+    return true;
+  }
+
+  listAccounts() {
+    return this._stmtListAccounts.all().map((r) => {
+      const id = String(r.id || '');
+      const label = String(r.label || id);
+      const shortLabel = label.includes('@') ? label.split('@')[0] : label;
+      return {
+        id,
+        label,
+        shortLabel,
+        sessionCount: Number(r.session_count) || 0,
+        totalCostUsd: Number(r.total_cost_usd) || 0,
+        lastSeenAt: Number(r.last_seen_at) || 0,
+      };
+    });
   }
 
   /**
@@ -384,6 +513,7 @@ export class CostStore {
    */
   upsertSessionUsage({
     conversationId,
+    accountId = '',
     transcriptMtime,
     transcriptSize,
     pricingVersion,
@@ -396,6 +526,8 @@ export class CostStore {
     const mtime = Number(transcriptMtime) || 0;
     const size = Number(transcriptSize) || 0;
     const pVer = sigVersion(pricingVersion);
+    const normAcct = this._normalizeAccountFilter(accountId);
+    const now = Date.now();
 
     const existing = this._stmtGetSig.get(conversationId);
     if (
@@ -404,6 +536,11 @@ export class CostStore {
       existing.transcript_size === size &&
       existing.pricing_version === pVer
     ) {
+      // Tag recently active untagged session with the active account
+      if (!existing.account_id && normAcct && now - mtime < 15 * 60 * 1000) {
+        this._stmtTagSessionAccount.run(normAcct, now, conversationId);
+        return true;
+      }
       return false;
     }
 
@@ -433,11 +570,11 @@ export class CostStore {
     const cmSavedTok = Math.max(0, Math.round(Number(cavemanSavedTokens) || 0));
     const cmSavedUsd = Math.max(0, Number(cavemanSavedUsd) || 0);
 
-    const now = Date.now();
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this._stmtUpsertSession.run(
         conversationId,
+        normAcct,
         mtime,
         size,
         pVer,
@@ -588,18 +725,19 @@ export class CostStore {
     };
   }
 
-  _getBillingUsageSummary(billingMode, currency = 'USD') {
+  _getBillingUsageSummary(billingMode, currency = 'USD', accountId = 'all') {
     const mode = billingMode === 'payg' ? 'payg' : 'quota';
+    const acct = this._normalizeAccountFilter(accountId);
     const allTime = this._buildPeriodSummary(
-      this._stmtSummaryByMode.get(mode),
-      this._stmtByModelByMode.all(mode),
+      this._stmtSummaryByMode.get(mode, acct, acct),
+      this._stmtByModelByMode.all(mode, acct, acct),
       currency
     );
     const cutoffMs = Date.now() - 30 * 86400 * 1000;
     const cutoffIso = new Date(cutoffMs).toISOString();
     const last30Days = this._buildPeriodSummary(
-      this._stmtSummaryByModeSince.get(mode, cutoffIso, cutoffMs),
-      this._stmtByModelByModeSince.all(mode, cutoffIso, cutoffMs),
+      this._stmtSummaryByModeSince.get(mode, acct, acct, cutoffIso, cutoffMs),
+      this._stmtByModelByModeSince.all(mode, acct, acct, cutoffIso, cutoffMs),
       currency,
       30
     );
@@ -612,40 +750,42 @@ export class CostStore {
 
   /**
    * Aggregate historical tokens and costs separately for Quota plan (`allTime`/`last30Days`)
-   * and Pay-As-You-Go API (`payg.allTime`/`payg.last30Days`) so PAYG never pollutes quota stats.
+   * and Pay-As-You-Go API (`payg.allTime`/`payg.last30Days`), optionally scoped to a single account.
    */
-  getTotalUsageSummary(currency = 'USD') {
-    const quota = this._getBillingUsageSummary('quota', currency);
-    const payg = this._getBillingUsageSummary('payg', currency);
+  getTotalUsageSummary(currency = 'USD', accountId = 'all') {
+    const quota = this._getBillingUsageSummary('quota', currency, accountId);
+    const payg = this._getBillingUsageSummary('payg', currency, accountId);
     return {
       ...quota,
       payg,
     };
   }
 
-  getGroupCostSince(cutoffMs, groupKind = 'all') {
+  getGroupCostSince(cutoffMs, groupKind = 'all', accountId = 'all') {
     const ms = Number(cutoffMs) || 0;
     const iso = new Date(ms).toISOString();
+    const acct = this._normalizeAccountFilter(accountId);
     const stmt = groupKind === 'gemini'
       ? this._stmtGroupCostSinceGemini
       : groupKind === '3p'
         ? this._stmtGroupCostSince3p
         : this._stmtGroupCostSinceAll;
-    const row = stmt.get(iso, ms);
+    const row = stmt.get(acct, acct, iso, ms);
     return Number(row?.cost_usd) || 0;
   }
 
-  getGroupUsageBetween(startMs, endMs, groupKind = 'all') {
+  getGroupUsageBetween(startMs, endMs, groupKind = 'all', accountId = 'all') {
     const sMs = Number(startMs) || 0;
     const eMs = Number(endMs) || Date.now();
     const sIso = new Date(sMs).toISOString();
     const eIso = new Date(eMs).toISOString();
+    const acct = this._normalizeAccountFilter(accountId);
     const stmt = groupKind === 'gemini'
       ? this._stmtGroupUsageBetweenGemini
       : groupKind === '3p'
         ? this._stmtGroupUsageBetween3p
         : this._stmtGroupUsageBetweenAll;
-    const row = stmt.get(sIso, eIso, sMs, eMs) || {};
+    const row = stmt.get(acct, acct, sIso, eIso, sMs, eMs) || {};
     const inputTokens = Number(row.input_tokens) || 0;
     const cachedTokens = Number(row.cached_tokens) || 0;
     const outputTokens = Number(row.output_tokens) || 0;
@@ -663,12 +803,13 @@ export class CostStore {
   }
 
   /**
-   * Persist live quota snapshots per model group and quota cycle (weekly & 5h),
-   * keyed by resetTime so each cycle retains its pre-reset token & quota metrics.
+   * Persist live quota snapshots per account, model group, and quota cycle (weekly & 5h),
+   * keyed by (account_id, group_kind, window_kind, cycle_key).
    */
-  recordLiveQuotaSnapshot(liveQuota) {
+  recordLiveQuotaSnapshot(liveQuota, accountId = '') {
     const groups = Array.isArray(liveQuota?.groups) ? liveQuota.groups : [];
     if (groups.length === 0) return 0;
+    const acct = this._normalizeAccountFilter(accountId);
     const now = Date.now();
     let recorded = 0;
 
@@ -690,11 +831,17 @@ export class CostStore {
         const cycleStartMs = snappedEndMs - windowMs;
         const cycleKey = new Date(snappedEndMs).toISOString().slice(0, 16) + 'Z';
 
-        const usage = this.getGroupUsageBetween(cycleStartMs, Math.min(now + 60000, snappedEndMs), groupKind);
+        const usage = this.getGroupUsageBetween(
+          cycleStartMs,
+          Math.min(now + 60000, snappedEndMs),
+          groupKind,
+          acct || 'all'
+        );
         const remainingPct = Number((rem * 100).toFixed(2));
         const usedPct = Number(((1 - rem) * 100).toFixed(2));
 
         this._stmtUpsertQuotaCycle.run(
+          acct,
           groupKind,
           windowKind,
           cycleKey,
@@ -719,8 +866,9 @@ export class CostStore {
     return recorded;
   }
 
-  _buildQuotaSeries(groupKind, windowKind, limit = 16) {
-    const rawRows = this._stmtGetQuotaCycles.all(groupKind, windowKind, limit);
+  _buildQuotaSeries(groupKind, windowKind, limit = 16, accountId = 'all') {
+    const acct = this._normalizeAccountFilter(accountId);
+    const rawRows = this._stmtGetQuotaCycles.all(acct, acct, groupKind, windowKind, limit);
     const pctDelta = (curr, prev) => {
       if (!Number.isFinite(curr) || !Number.isFinite(prev) || prev <= 0) return null;
       return Number((((curr - prev) / prev) * 100).toFixed(1));
@@ -745,6 +893,7 @@ export class CostStore {
       const estFullTokens = tokensPerPct != null ? Math.round(tokensPerPct * 100) : null;
       const estFullUsd = usdPerPct != null ? Number((usdPerPct * 100).toFixed(2)) : null;
       return {
+        accountId: r.account_id || '',
         cycleKey: r.cycle_key,
         groupName: r.group_name || (groupKind === 'gemini' ? 'Gemini' : 'Claude/GPT'),
         cycleStartMs: Number(r.cycle_start_ms) || 0,
@@ -827,15 +976,15 @@ export class CostStore {
     };
   }
 
-  getQuotaEfficiencyHistory(limitPerSeries = 16) {
+  getQuotaEfficiencyHistory(limitPerSeries = 16, accountId = 'all') {
     return {
       gemini: {
-        weekly: this._buildQuotaSeries('gemini', 'weekly', limitPerSeries),
-        '5h': this._buildQuotaSeries('gemini', '5h', limitPerSeries),
+        weekly: this._buildQuotaSeries('gemini', 'weekly', limitPerSeries, accountId),
+        '5h': this._buildQuotaSeries('gemini', '5h', limitPerSeries, accountId),
       },
       '3p': {
-        weekly: this._buildQuotaSeries('3p', 'weekly', limitPerSeries),
-        '5h': this._buildQuotaSeries('3p', '5h', limitPerSeries),
+        weekly: this._buildQuotaSeries('3p', 'weekly', limitPerSeries, accountId),
+        '5h': this._buildQuotaSeries('3p', '5h', limitPerSeries, accountId),
       },
     };
   }
