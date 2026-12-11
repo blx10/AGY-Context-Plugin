@@ -1096,6 +1096,7 @@ function summarizeSubagentTranscript(appData, convId) {
   let totalOut = 0;
   let status = 'DONE';
   let lastModel = '';
+  const byModelMap = new Map();
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     try {
@@ -1104,14 +1105,26 @@ function summarizeSubagentTranscript(appData, convId) {
       if (s.status) status = s.status;
       if (s.type === 'PLANNER_RESPONSE') {
         turns++;
-        if (s.model) lastModel = normalizeModelSlug(s.model);
+        const turnModel = s.model ? normalizeModelSlug(s.model) : lastModel;
+        if (turnModel) lastModel = turnModel;
         const inp = s.input_tokens || 0;
         const cache = s.cache_read_tokens || 0;
+        const out = s.output_tokens || 0;
         const p = inp + cache;
         if (p > 0) lastPrompt = p;
         totalIn += inp;
         totalCache += cache;
-        totalOut += s.output_tokens || 0;
+        totalOut += out;
+        const mKey = turnModel || '';
+        let mEntry = byModelMap.get(mKey);
+        if (!mEntry) {
+          mEntry = { modelId: mKey, turns: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0 };
+          byModelMap.set(mKey, mEntry);
+        }
+        mEntry.turns += 1;
+        mEntry.inputTokens += inp;
+        mEntry.cachedTokens += cache;
+        mEntry.outputTokens += out;
       }
     } catch {
       // skip torn line
@@ -1126,9 +1139,181 @@ function summarizeSubagentTranscript(appData, convId) {
     outputTokens: totalOut,
     modelId: lastModel,
     modelLabel: lastModel ? formatModelLabel(lastModel) : '',
+    byModel: [...byModelMap.values()],
     status,
     mtime,
   };
+}
+
+function discoverSwarmAndSubagents(appData, rootConvId, steps, lastCompactionStepIdx) {
+  const readFileRealPaths = new Set();
+  const spawnedSubagents = [];
+  const byId = new Map();
+  const visitedForRecursion = new Set([rootConvId]);
+
+  const upsertAgent = (entry) => {
+    const subId = entry.conversationId || null;
+    if (subId === rootConvId) return null;
+    if (subId && byId.has(subId)) {
+      const existing = byId.get(subId);
+      if ((!existing.role || existing.role === existing.typeName) && entry.role) existing.role = entry.role;
+      if ((!existing.typeName || existing.typeName === 'subagent' || existing.typeName === 'worker') && entry.typeName) {
+        existing.typeName = entry.typeName;
+      }
+      if ((!existing.model || existing.model === 'inherit') && entry.model && entry.model !== 'inherit') {
+        existing.model = entry.model;
+      }
+      if (existing.stepIndex == null && entry.stepIndex != null) existing.stepIndex = entry.stepIndex;
+      return existing;
+    }
+    const record = {
+      typeName: entry.typeName || 'subagent',
+      role: entry.role || '',
+      model: entry.model || 'inherit',
+      conversationId: subId,
+      stepIndex: entry.stepIndex ?? null,
+      stats: subId ? summarizeSubagentTranscript(appData, subId) : null,
+    };
+    spawnedSubagents.push(record);
+    if (subId) byId.set(subId, record);
+    return record;
+  };
+
+  // 1. Scan root transcript for read_file paths, invoke_subagent, and swarm add calls
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i];
+    if (s.type !== 'PLANNER_RESPONSE' || !Array.isArray(s.tool_calls)) continue;
+    const inActiveWindow = i > lastCompactionStepIdx;
+    for (let tIdx = 0; tIdx < s.tool_calls.length; tIdx++) {
+      const tc = s.tool_calls[tIdx];
+      const name = tc?.name || '';
+      const args = tc?.args && typeof tc.args === 'object' ? tc.args : {};
+      if (inActiveWindow && (name === 'read_file' || name === 'view_file')) {
+        const p = unquote(args.Path || args.AbsolutePath || '');
+        const real = p ? safeRealpath(p) : null;
+        if (real) readFileRealPaths.add(real);
+      }
+      if (name === 'invoke_subagent') {
+        const resultStep = steps[i + 1 + tIdx];
+        const resultText = typeof resultStep?.content === 'string' ? resultStep.content : '';
+        const matches = resultText.match(UUID_FIND_RE) || [];
+        const subId = matches[0] || null;
+        upsertAgent({
+          typeName: unquote(args.TypeName || 'subagent'),
+          role: unquote(args.Role || ''),
+          model: unquote(args.Model || 'inherit'),
+          conversationId: subId,
+          stepIndex: s.step_index ?? i,
+        });
+      } else if (name === 'swarm' && unquote(args.action || '') === 'add') {
+        const resultStep = steps[i + 1 + tIdx];
+        const resultText = typeof resultStep?.content === 'string' ? resultStep.content : '';
+        const matches = [...new Set(resultText.match(UUID_FIND_RE) || [])];
+        const baseName = unquote(args.name || 'worker');
+        const argModel = unquote(args.model || 'inherit');
+        if (matches.length === 0) {
+          upsertAgent({
+            typeName: 'swarm',
+            role: baseName,
+            model: argModel,
+            conversationId: null,
+            stepIndex: s.step_index ?? i,
+          });
+        } else {
+          matches.forEach((subId, idx) => {
+            upsertAgent({
+              typeName: 'swarm',
+              role: matches.length > 1 ? `${baseName}-${idx + 1}` : baseName,
+              model: argModel,
+              conversationId: subId,
+              stepIndex: s.step_index ?? i,
+            });
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Scan .system_generated/swarm/members.json and .system_generated/subagents/*.json recursively
+  const scanConvMetadata = (targetConvId, depth) => {
+    if (!targetConvId || depth > 4) return;
+    const sysDir = join(appData, 'brain', targetConvId, '.system_generated');
+    const discoveredIds = [];
+
+    // 2a. Swarm members.json
+    const membersPath = join(sysDir, 'swarm', 'members.json');
+    if (existsSync(membersPath)) {
+      const { text } = readCached(membersPath, 512 * 1024);
+      if (text) {
+        try {
+          const parsed = JSON.parse(text);
+          const members = parsed?.members && typeof parsed.members === 'object' ? parsed.members : {};
+          for (const [memberName, info] of Object.entries(members)) {
+            if (!info || typeof info !== 'object') continue;
+            const mConvId = typeof info.conversation_id === 'string' ? info.conversation_id : '';
+            if (!mConvId || mConvId === rootConvId || mConvId === targetConvId) continue;
+            upsertAgent({
+              typeName: 'swarm',
+              role: memberName,
+              model: info.applied_model || info.model || info.desired_model || 'inherit',
+              conversationId: mConvId,
+              stepIndex: null,
+            });
+            discoveredIds.push(mConvId);
+          }
+        } catch {
+          // ignore malformed members.json
+        }
+      }
+    }
+
+    // 2b. .system_generated/subagents/*.json (covers invoke_subagent, swarm workers, teamwork, helpers)
+    const subagentsDir = join(sysDir, 'subagents');
+    if (existsSync(subagentsDir)) {
+      for (const entry of safeReaddirWithTypes(subagentsDir)) {
+        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+        const { text } = readCached(join(subagentsDir, entry.name), 128 * 1024);
+        if (!text) continue;
+        try {
+          const parsed = JSON.parse(text);
+          const subId = typeof parsed?.conversationId === 'string' ? parsed.conversationId : '';
+          if (!subId || subId === rootConvId || subId === targetConvId) continue;
+          const desc = parsed.subagentDescriptor || {};
+          const rawRole = typeof desc.role === 'string' ? desc.role : '';
+          const rawType = typeof desc.typeName === 'string' ? desc.typeName : 'subagent';
+          const isSwarmWorker = rawType === 'worker' && /^Swarm Worker/i.test(rawRole);
+          upsertAgent({
+            typeName: isSwarmWorker ? 'swarm' : rawType,
+            role: rawRole,
+            model: 'inherit',
+            conversationId: subId,
+            stepIndex: typeof parsed.spawnStepIndex === 'number' ? parsed.spawnStepIndex : null,
+          });
+          discoveredIds.push(subId);
+        } catch {
+          // ignore malformed subagent descriptor
+        }
+      }
+    }
+
+    for (const childId of discoveredIds) {
+      if (!visitedForRecursion.has(childId)) {
+        visitedForRecursion.add(childId);
+        scanConvMetadata(childId, depth + 1);
+      }
+    }
+  };
+
+  scanConvMetadata(rootConvId, 0);
+  // Also recurse into any agents discovered only via transcript tool calls
+  for (const sub of [...spawnedSubagents]) {
+    if (sub.conversationId && !visitedForRecursion.has(sub.conversationId)) {
+      visitedForRecursion.add(sub.conversationId);
+      scanConvMetadata(sub.conversationId, 1);
+    }
+  }
+
+  return { readFileRealPaths, spawnedSubagents };
 }
 
 function scanBrainArtifacts(appData, convId) {
@@ -1499,43 +1684,13 @@ export async function analyzeConversation(appData, convId, options = {}) {
     }
   }
 
-  // Collect active-window read_file paths (post-compaction) and all spawned subagents
-  const readFileRealPaths = new Set();
-  const spawnedSubagents = [];
-  const seenSubIds = new Set();
-
-  for (let i = 0; i < steps.length; i++) {
-    const s = steps[i];
-    if (s.type !== 'PLANNER_RESPONSE' || !Array.isArray(s.tool_calls)) continue;
-    const inActiveWindow = i > lastCompactionStepIdx;
-    for (let tIdx = 0; tIdx < s.tool_calls.length; tIdx++) {
-      const tc = s.tool_calls[tIdx];
-      const name = tc?.name || '';
-      const args = tc?.args && typeof tc.args === 'object' ? tc.args : {};
-      if (inActiveWindow && (name === 'read_file' || name === 'view_file')) {
-        const p = unquote(args.Path || args.AbsolutePath || '');
-        const real = p ? safeRealpath(p) : null;
-        if (real) readFileRealPaths.add(real);
-      }
-      if (name === 'invoke_subagent') {
-        const resultStep = steps[i + 1 + tIdx];
-        const resultText = typeof resultStep?.content === 'string' ? resultStep.content : '';
-        const matches = resultText.match(UUID_FIND_RE) || [];
-        const subId = matches[0] || null;
-        if (!subId || !seenSubIds.has(subId)) {
-          if (subId) seenSubIds.add(subId);
-          spawnedSubagents.push({
-            typeName: unquote(args.TypeName || 'subagent'),
-            role: unquote(args.Role || ''),
-            model: unquote(args.Model || 'inherit'),
-            conversationId: subId,
-            stepIndex: s.step_index ?? i,
-            stats: subId ? summarizeSubagentTranscript(appData, subId) : null,
-          });
-        }
-      }
-    }
-  }
+  // Collect active-window read_file paths (post-compaction) and all spawned subagents / swarm workers (including nested)
+  const { readFileRealPaths, spawnedSubagents } = discoverSwarmAndSubagents(
+    appData,
+    convId,
+    steps,
+    lastCompactionStepIdx
+  );
 
   const customizations = await scanCustomizations(appData, workspaceUris, readFileRealPaths);
   const artifacts = scanBrainArtifacts(appData, convId);
@@ -1677,12 +1832,25 @@ export async function analyzeConversation(appData, convId, options = {}) {
 
   for (const sub of spawnedSubagents) {
     if (sub.stats && sub.stats.turns > 0) {
-      const subSlug = sub.stats.modelId || (sub.model && sub.model !== 'inherit' ? sub.model : lastTranscriptModelSlug || modelInfo.modelId);
-      const subInp = sub.stats.inputTokens || 0;
-      const subCache = sub.stats.cachedTokens || 0;
-      const subOut = sub.stats.outputTokens || 0;
-      const subCost = computeAggregateCost(subSlug, subInp, subCache, subOut, sub.stats.turns, pricingConfig);
-      addModelEntry(modelUsageMap, subSlug, subInp, subCache, subOut, subCost, true, sub.stats.turns);
+      const fallbackSlug = sub.stats.modelId || (sub.model && sub.model !== 'inherit' ? sub.model : lastTranscriptModelSlug || modelInfo.modelId);
+      const modelSlices = Array.isArray(sub.stats.byModel) && sub.stats.byModel.length > 0
+        ? sub.stats.byModel
+        : [{
+            modelId: fallbackSlug,
+            turns: sub.stats.turns,
+            inputTokens: sub.stats.inputTokens || 0,
+            cachedTokens: sub.stats.cachedTokens || 0,
+            outputTokens: sub.stats.outputTokens || 0,
+          }];
+      for (const slice of modelSlices) {
+        const subSlug = slice.modelId || fallbackSlug;
+        const subInp = slice.inputTokens || 0;
+        const subCache = slice.cachedTokens || 0;
+        const subOut = slice.outputTokens || 0;
+        const subTurns = slice.turns || 0;
+        const subCost = computeAggregateCost(subSlug, subInp, subCache, subOut, subTurns, pricingConfig);
+        addModelEntry(modelUsageMap, subSlug, subInp, subCache, subOut, subCost, true, subTurns);
+      }
     }
   }
 
