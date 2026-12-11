@@ -306,6 +306,90 @@ function mapPlaceholderEnumToSlug(enumName) {
 }
 
 const convModelCache = new Map(); // convId -> { fp, info }
+const convBillingCache = new Map(); // convId -> { fp, info }
+
+// Antigravity usage protobuf field 6 (`api_provider`):
+// Quota-managed plan providers observed: 24 (Google Gemini Quota), 26 (3P/Claude Quota).
+// Direct / Pay-As-You-Go API providers: 3 (Google Gemini/Vertex API), plus other direct API IDs (1..10).
+const PAYG_API_PROVIDER_IDS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+export function classifyApiProviderBillingMode(providerId) {
+  const id = Number(providerId);
+  if (Number.isFinite(id) && PAYG_API_PROVIDER_IDS.has(id)) return 'payg';
+  return 'quota';
+}
+
+export function detectConversationBilling(appData, convId) {
+  const empty = { stepModes: new Map(), fallbackMode: 'quota' };
+  if (!appData || !convId || !ID_RE.test(convId)) return empty;
+  const dbPath = join(appData, 'conversations', `${convId}.db`);
+  const walPath = `${dbPath}-wal`;
+  const dbSt = statOf(dbPath);
+  const walSt = statOf(walPath);
+  if (!dbSt.isFile || dbSt.size <= 0) return empty;
+  const fp = `${dbSt.mtime}:${dbSt.size}/${walSt.mtime}:${walSt.size}`;
+
+  const hit = convBillingCache.get(convId);
+  if (hit && hit.fp === fp) return hit.info;
+
+  const stepModes = new Map();
+  let lastKnownMode = 'quota';
+  let hasKnownMode = false;
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const tables = new Set(
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name)
+    );
+    if (tables.has('steps')) {
+      const sRows = db
+        .prepare('SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC')
+        .all();
+      for (const r of sRows) {
+        if (!(r?.metadata instanceof Uint8Array)) continue;
+        const root = decodeProtoFields(r.metadata);
+        const usageBytes = protoBytes(root, 9);
+        if (!usageBytes) continue;
+        const usage = decodeProtoFields(usageBytes);
+        const providerId = protoNum(usage, 6);
+        if (providerId > 0) {
+          const mode = classifyApiProviderBillingMode(providerId);
+          stepModes.set(Number(r.idx), mode);
+          lastKnownMode = mode;
+          hasKnownMode = true;
+        }
+      }
+    }
+    if (!hasKnownMode && tables.has('gen_metadata')) {
+      const gRows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY rowid DESC LIMIT 5').all();
+      for (const r of gRows) {
+        if (!(r?.data instanceof Uint8Array)) continue;
+        const root = decodeProtoFields(r.data);
+        const data = protoNested(root, 1);
+        const usageBytes = protoBytes(data, 4);
+        if (!usageBytes) continue;
+        const usage = decodeProtoFields(usageBytes);
+        const providerId = protoNum(usage, 6);
+        if (providerId > 0) {
+          lastKnownMode = classifyApiProviderBillingMode(providerId);
+          hasKnownMode = true;
+          break;
+        }
+      }
+    }
+  } catch {
+    // fall back cleanly if DB is locked or incomplete
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+  }
+
+  const info = { stepModes, fallbackMode: lastKnownMode };
+  if (convBillingCache.size > 200) convBillingCache.clear();
+  convBillingCache.set(convId, { fp, info });
+  return info;
+}
 
 function detectConversationModel(appData, convId) {
   const dbPath = join(appData, 'conversations', `${convId}.db`);
@@ -1088,6 +1172,7 @@ function summarizeSubagentTranscript(appData, convId) {
     : join(logDir, 'transcript.jsonl');
   const { text, mtime } = readCached(tPath, 16 * 1024 * 1024);
   if (!text) return null;
+  const billingInfo = detectConversationBilling(appData, convId);
   let steps = 0;
   let turns = 0;
   let lastPrompt = 0;
@@ -1097,6 +1182,7 @@ function summarizeSubagentTranscript(appData, convId) {
   let status = 'DONE';
   let lastModel = '';
   const byModelMap = new Map();
+  let lineIdx = 0;
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     try {
@@ -1115,10 +1201,12 @@ function summarizeSubagentTranscript(appData, convId) {
         totalIn += inp;
         totalCache += cache;
         totalOut += out;
-        const mKey = turnModel || '';
+        const stepIdx = s.step_index ?? lineIdx;
+        const billingMode = billingInfo.stepModes.get(stepIdx) || billingInfo.fallbackMode || 'quota';
+        const mKey = `${turnModel || ''}|${billingMode}`;
         let mEntry = byModelMap.get(mKey);
         if (!mEntry) {
-          mEntry = { modelId: mKey, turns: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0 };
+          mEntry = { modelId: turnModel || '', billingMode, turns: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0 };
           byModelMap.set(mKey, mEntry);
         }
         mEntry.turns += 1;
@@ -1126,6 +1214,7 @@ function summarizeSubagentTranscript(appData, convId) {
         mEntry.cachedTokens += cache;
         mEntry.outputTokens += out;
       }
+      lineIdx++;
     } catch {
       // skip torn line
     }
@@ -1770,16 +1859,21 @@ export async function analyzeConversation(appData, convId, options = {}) {
   let cumulativeCachedTokens = 0;
   let cumulativeOutputTokens = 0;
   const pricingConfig = loadPricingConfig();
+  const billingInfo = detectConversationBilling(appData, convId);
   const modelUsageMap = new Map();
   const ownModelUsageMap = new Map();
   let lastTranscriptModelSlug = '';
+  let latestBillingMode = billingInfo.fallbackMode || 'quota';
 
-  const addModelEntry = (targetMap, rawSlug, inp, cache, out, costInfo, isSubagent = false, turnDelta = 1) => {
+  const addModelEntry = (targetMap, rawSlug, inp, cache, out, costInfo, isSubagent = false, turnDelta = 1, billingMode = 'quota') => {
     const slug = normalizeModelSlug(rawSlug) || 'unknown';
-    let entry = targetMap.get(slug);
+    const mode = billingMode === 'payg' ? 'payg' : 'quota';
+    const key = `${slug}|${mode}`;
+    let entry = targetMap.get(key);
     if (!entry) {
       entry = {
         id: slug,
+        billingMode: mode,
         label: slug === 'unknown' ? 'Unknown model' : formatModelLabel(slug),
         turns: 0,
         mainTurns: 0,
@@ -1798,7 +1892,7 @@ export async function analyzeConversation(appData, convId, options = {}) {
         isFallbackPricing: costInfo.isFallback,
         rates: costInfo.rates,
       };
-      targetMap.set(slug, entry);
+      targetMap.set(key, entry);
     }
     entry.turns += turnDelta;
     if (isSubagent) entry.subagentTurns += turnDelta;
@@ -1825,9 +1919,12 @@ export async function analyzeConversation(appData, convId, options = {}) {
     cumulativeOutputTokens += out;
     const slug = normalizeModelSlug(st.model || '') || modelInfo.modelId || '';
     if (slug) lastTranscriptModelSlug = slug;
+    const stepIdx = st.step_index ?? idx;
+    const billingMode = billingInfo.stepModes.get(stepIdx) || billingInfo.fallbackMode || 'quota';
+    latestBillingMode = billingMode;
     const turnCost = computeTurnCost(slug, inp, cache, out, pricingConfig);
-    addModelEntry(modelUsageMap, slug, inp, cache, out, turnCost, false, 1);
-    addModelEntry(ownModelUsageMap, slug, inp, cache, out, turnCost, false, 1);
+    addModelEntry(modelUsageMap, slug, inp, cache, out, turnCost, false, 1, billingMode);
+    addModelEntry(ownModelUsageMap, slug, inp, cache, out, turnCost, false, 1, billingMode);
   }
 
   for (const sub of spawnedSubagents) {
@@ -1837,6 +1934,7 @@ export async function analyzeConversation(appData, convId, options = {}) {
         ? sub.stats.byModel
         : [{
             modelId: fallbackSlug,
+            billingMode: latestBillingMode,
             turns: sub.stats.turns,
             inputTokens: sub.stats.inputTokens || 0,
             cachedTokens: sub.stats.cachedTokens || 0,
@@ -1844,12 +1942,13 @@ export async function analyzeConversation(appData, convId, options = {}) {
           }];
       for (const slice of modelSlices) {
         const subSlug = slice.modelId || fallbackSlug;
+        const subMode = slice.billingMode === 'payg' ? 'payg' : 'quota';
         const subInp = slice.inputTokens || 0;
         const subCache = slice.cachedTokens || 0;
         const subOut = slice.outputTokens || 0;
         const subTurns = slice.turns || 0;
         const subCost = computeAggregateCost(subSlug, subInp, subCache, subOut, subTurns, pricingConfig);
-        addModelEntry(modelUsageMap, subSlug, subInp, subCache, subOut, subCost, true, subTurns);
+        addModelEntry(modelUsageMap, subSlug, subInp, subCache, subOut, subCost, true, subTurns, subMode);
       }
     }
   }
@@ -1864,6 +1963,34 @@ export async function analyzeConversation(appData, convId, options = {}) {
     }))
     .sort((a, b) => b.totalTokens - a.totalTokens || b.turns - a.turns);
   const ownModelUsage = [...ownModelUsageMap.values()];
+
+  let quotaTurns = 0;
+  let paygTurns = 0;
+  let quotaTokens = 0;
+  let paygTokens = 0;
+  let quotaCostUsd = 0;
+  let paygCostUsd = 0;
+  for (const m of modelUsage) {
+    if (m.billingMode === 'payg') {
+      paygTurns += m.turns;
+      paygTokens += m.totalTokens;
+      paygCostUsd += m.costUsd;
+    } else {
+      quotaTurns += m.turns;
+      quotaTokens += m.totalTokens;
+      quotaCostUsd += m.costUsd;
+    }
+  }
+  const billing = {
+    mode: paygTurns > 0 && quotaTurns > 0 ? 'mixed' : paygTurns > 0 ? 'payg' : 'quota',
+    latestMode: latestBillingMode,
+    quotaTurns,
+    paygTurns,
+    quotaTokens,
+    paygTokens,
+    quotaCostUsd,
+    paygCostUsd,
+  };
 
   const cost = modelUsage.reduce(
     (acc, m) => {
@@ -2173,10 +2300,24 @@ export async function analyzeConversation(appData, convId, options = {}) {
     : cmFallbackOutRate;
   caveman.savedUsd = ((caveman.grossSavedTokens || 0) / 1_000_000) * cmEffOutRate;
 
+  // Attribute Caveman savings across ownModelUsage entries by output-token share so quota & PAYG stay isolated
+  const totalOwnOut = ownModelUsage.reduce((acc, m) => acc + (Number(m.outputTokens) || 0), 0);
+  const totalOwnTurns = ownModelUsage.reduce((acc, m) => acc + (Number(m.turns) || 0), 0);
+  for (const m of ownModelUsage) {
+    const share = totalOwnOut > 0
+      ? (Number(m.outputTokens) || 0) / totalOwnOut
+      : totalOwnTurns > 0
+        ? (Number(m.turns) || 0) / totalOwnTurns
+        : 0;
+    m.cavemanSavedTokens = Math.round((caveman.grossSavedTokens || 0) * share);
+    m.cavemanSavedUsd = (caveman.savedUsd || 0) * share;
+  }
+
   return {
     conversationId: convId,
     found: true,
     exact: plannerIndices.length > 0 && !justCompactedPendingPlanner,
+    billing,
     caveman,
     model: {
       id: resolvedModelId,
@@ -2307,11 +2448,13 @@ export function summarizeConversationUsage(appData, convId, pricingConfig = load
     return fallbackModel;
   };
 
+  const billingInfo = detectConversationBilling(appData, convId);
   const ownMap = new Map();
   let lastStepAt = null;
   let cavemanMode = isGlobalCavemanRuleActive() ? 'caveman' : 'off';
   let cavemanSavedTokens = 0;
   let cavemanSavedUsd = 0;
+  let lineIdx = 0;
 
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
@@ -2321,6 +2464,7 @@ export function summarizeConversationUsage(appData, convId, pricingConfig = load
     } catch {
       continue;
     }
+    const curIdx = lineIdx++;
     if (s.created_at) lastStepAt = s.created_at;
     if (s.type === 'USER_INPUT') {
       cavemanMode = detectCavemanModeDirective(s.content, cavemanMode);
@@ -2334,8 +2478,12 @@ export function summarizeConversationUsage(appData, convId, pricingConfig = load
     if (inp + cache <= 0) continue;
 
     const slug = normalizeModelSlug(s.model || '') || resolveFallbackModel() || 'unknown';
+    const stepIdx = s.step_index ?? curIdx;
+    const billingMode = billingInfo.stepModes.get(stepIdx) || billingInfo.fallbackMode || 'quota';
     const turnCost = computeTurnCost(slug, inp, cache, out, pricingConfig);
 
+    let turnCmTok = 0;
+    let turnCmUsd = 0;
     const rate = CAVEMAN_RATES[cavemanMode] || 0;
     if (rate > 0 && typeof s.content === 'string' && s.content.trim()) {
       const { proseTok, codeTok } = splitFencedCodeAndProse(s.content);
@@ -2347,15 +2495,19 @@ export function summarizeConversationUsage(appData, convId, pricingConfig = load
       }
       const savedTok = Math.round(replyProseTok * (rate / (1 - rate)));
       if (savedTok > 0) {
-        cavemanSavedTokens += savedTok;
-        cavemanSavedUsd += (savedTok / 1_000_000) * (turnCost.rates?.output || 0);
+        turnCmTok = savedTok;
+        turnCmUsd = (savedTok / 1_000_000) * (turnCost.rates?.output || 0);
+        cavemanSavedTokens += turnCmTok;
+        cavemanSavedUsd += turnCmUsd;
       }
     }
 
-    let entry = ownMap.get(slug);
+    const key = `${slug}|${billingMode}`;
+    let entry = ownMap.get(key);
     if (!entry) {
       entry = {
         id: slug,
+        billingMode,
         label: slug === 'unknown' ? 'Unknown model' : formatModelLabel(slug),
         turns: 0,
         inputTokens: 0,
@@ -2366,8 +2518,10 @@ export function summarizeConversationUsage(appData, convId, pricingConfig = load
         inputCostUsd: 0,
         cachedCostUsd: 0,
         outputCostUsd: 0,
+        cavemanSavedTokens: 0,
+        cavemanSavedUsd: 0,
       };
-      ownMap.set(slug, entry);
+      ownMap.set(key, entry);
     }
     entry.turns += 1;
     entry.inputTokens += inp;
@@ -2378,6 +2532,8 @@ export function summarizeConversationUsage(appData, convId, pricingConfig = load
     entry.inputCostUsd += turnCost.inputCostUsd;
     entry.cachedCostUsd += turnCost.cachedCostUsd;
     entry.outputCostUsd += turnCost.outputCostUsd;
+    entry.cavemanSavedTokens += turnCmTok;
+    entry.cavemanSavedUsd += turnCmUsd;
   }
 
   return {

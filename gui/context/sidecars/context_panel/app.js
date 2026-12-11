@@ -35,11 +35,18 @@
   const savedCustomWeekly = Number(localStorage.getItem('context_panel_custom_weekly')) || 100;
   const savedQhGroup = localStorage.getItem('context_panel_qh_group');
   const savedQhWindow = localStorage.getItem('context_panel_qh_window');
+  const rawSavedFontScale = Number(localStorage.getItem('context_panel_font_scale'));
+  const MAX_FONT_SCALE = 32;
+  const initialFontScale =
+    Number.isFinite(rawSavedFontScale) && rawSavedFontScale >= 1
+      ? Math.min(MAX_FONT_SCALE, rawSavedFontScale)
+      : 1;
 
   const state = {
     etag: '',
     snap: null,
     workspaces: [],
+    fontScale: initialFontScale,
     viewMode: localStorage.getItem('context_panel_view') === 'grid' ? 'grid' : 'bar',
     mainTab: ['breakdown', 'cost', 'tools', 'inspections'].includes(savedMainTab) ? savedMainTab : 'breakdown',
     costRange: ['session', '30d', 'all'].includes(savedCostRange) ? savedCostRange : 'session',
@@ -60,6 +67,28 @@
     updateDismissed: false,
     updateRestarting: false,
   };
+
+  function applyFontScale(nextScale, persist = true) {
+    const scale = Number.isFinite(nextScale) && nextScale >= 1
+      ? Math.min(MAX_FONT_SCALE, nextScale)
+      : 1;
+    state.fontScale = scale;
+    document.documentElement.style.setProperty('--font-scale', String(scale));
+    document.documentElement.style.fontSize = `${16 * scale}px`;
+    const badge = $('font-scale-badge');
+    if (badge) badge.textContent = `${scale}×`;
+    const upBtn = $('font-scale-up-btn');
+    if (upBtn) upBtn.disabled = scale >= MAX_FONT_SCALE;
+    const resetBtn = $('font-scale-reset-btn');
+    if (resetBtn) resetBtn.disabled = scale <= 1;
+    if (persist) {
+      try {
+        localStorage.setItem('context_panel_font_scale', String(scale));
+      } catch {}
+    }
+  }
+
+  applyFontScale(state.fontScale, false);
 
   function getActivePlan(snap) {
     const cal = snap?.quotaCalibration || {
@@ -1780,6 +1809,16 @@
         renderTopEfficiency(state.snap);
         renderTotalCost(state.snap);
       }
+      return;
+    }
+    const fontUpBtn = e.target.closest('#font-scale-up-btn');
+    if (fontUpBtn && !fontUpBtn.disabled) {
+      applyFontScale(state.fontScale * 2, true);
+      return;
+    }
+    const fontResetBtn = e.target.closest('#font-scale-reset-btn');
+    if (fontResetBtn && !fontResetBtn.disabled) {
+      applyFontScale(1, true);
       return;
     }
     const toggleAllAcc = e.target.closest('#toggle-all-acc');
