@@ -1013,6 +1013,10 @@ export async function loadContextSnapshot({
   const quotaCalibration = computeQuotaCalibration(costStore, liveQuota, calAccount);
   const totalCost = costStore.getTotalUsageSummary(snap.cost?.currency || 'USD', selectedAccount);
   const quotaHistory = costStore.getQuotaEfficiencyHistory(16, selectedAccount);
+  const efficiencyCompare = {
+    quota: costStore.getEfficiencyComparison(selectedAccount, 'quota'),
+    payg: costStore.getEfficiencyComparison(selectedAccount, 'payg'),
+  };
   const accounts = costStore.listAccounts();
   const efficiency = computeEfficiencyAndGuidance(snap);
   const guidanceHistory = recordGuidanceHistory(snap, efficiency.tips);
@@ -1031,6 +1035,7 @@ export async function loadContextSnapshot({
     liveQuota,
     quotaCalibration,
     quotaHistory,
+    efficiencyCompare,
     efficiency,
     guidanceHistory,
     sessionCostSummary,

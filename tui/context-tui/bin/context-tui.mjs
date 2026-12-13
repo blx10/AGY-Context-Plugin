@@ -372,6 +372,8 @@ async function runInteractive(opts) {
     customWeeklyUsd: Number(opts.customWeeklyUsd) || 100,
     qhGroup: opts.qhGroup === '3p' ? '3p' : 'gemini',
     qhWindow: opts.qhWindow === '5h' ? '5h' : 'weekly',
+    cmpView: 'models',
+    cmpMetric: 'tok',
     lang: opts.lang === 'tr' ? 'tr' : 'en',
     expandInline: opts.expandInline,
     showHistory: opts.showHistory,
@@ -435,6 +437,8 @@ async function runInteractive(opts) {
         customWeeklyUsd: state.customWeeklyUsd,
         qhGroup: state.qhGroup,
         qhWindow: state.qhWindow,
+        cmpView: state.cmpView,
+        cmpMetric: state.cmpMetric,
         lang: state.lang,
         expandInline: state.expandInline,
         showHistory: state.showHistory,
@@ -600,6 +604,14 @@ async function runInteractive(opts) {
       draw();
     } else if (key === 'w') {
       state.qhWindow = state.qhWindow === '5h' ? 'weekly' : '5h';
+      state.openSections.add('2');
+      draw();
+    } else if (key === 'x') {
+      state.cmpView = state.cmpView === 'strategies' ? 'models' : 'strategies';
+      state.openSections.add('2');
+      draw();
+    } else if (key === 'z') {
+      state.cmpMetric = state.cmpMetric === 'billed' ? 'tok' : 'billed';
       state.openSections.add('2');
       draw();
     } else if (key === 'A') {

@@ -1472,6 +1472,76 @@ details.acc:not([open])::details-content { block-size: 0; }
   }
 }
 
+/* Model & Mode Efficiency Compare Card (inside Cost tab) */
+.cmp-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) auto auto auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 7px;
+  font-size: 0.71875rem;
+  border-bottom: 1px solid var(--cx-border);
+}
+.cmp-row:last-child { border-bottom: 0; }
+.cmp-row-head {
+  background: var(--cx-surface-2);
+  color: var(--cx-fg-muted);
+  font-weight: 600;
+}
+.cmp-row.best {
+  background: color-mix(in srgb, var(--tone-good) 7%, transparent);
+}
+.cmp-c-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--cx-fg-2);
+}
+.cmp-name-txt {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cmp-tag {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.cmp-tag.exact {
+  background: color-mix(in srgb, var(--tone-good) 18%, transparent);
+  color: var(--tone-good);
+}
+.cmp-tag.combo {
+  background: color-mix(in srgb, var(--cx-primary) 16%, transparent);
+  color: var(--cx-primary);
+}
+.cmp-c-rate, .cmp-c-cache, .cmp-c-turn, .cmp-c-quota {
+  text-align: right;
+  white-space: nowrap;
+}
+.cmp-c-rate {
+  color: var(--cx-fg);
+  font-weight: 600;
+}
+.cmp-c-rate.tone-good {
+  color: var(--tone-good);
+}
+.cmp-c-cache, .cmp-c-turn, .cmp-c-quota {
+  color: var(--cx-fg-muted);
+}
+@container (max-width: 310px) {
+  .cmp-row {
+    grid-template-columns: minmax(0, 1.4fr) auto auto auto;
+  }
+  .cmp-c-turn, .cmp-row-head > :nth-child(4) {
+    display: none;
+  }
+}
+
 /* First-run Plan Setup Prompt */
 .plan-setup-card {
   display: flex;

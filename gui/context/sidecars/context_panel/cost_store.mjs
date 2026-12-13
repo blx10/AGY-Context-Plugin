@@ -10,6 +10,32 @@ import { getSidecarDataDir } from './pricing.mjs';
 const ID_RE = /^[0-9a-f-]{8,}$/i;
 const STORE_SCHEMA_TAG = 'v3';
 
+function is3pModelId(modelId) {
+  const s = String(modelId || '').toLowerCase();
+  return s.startsWith('claude') || s.startsWith('gpt') || s.startsWith('o1') || s.startsWith('o3') || s.startsWith('o4');
+}
+
+function isOrchestratorModelId(modelId) {
+  return /orchestrator/i.test(String(modelId || ''));
+}
+
+function computeBilledTokens(input, cached, output) {
+  return Math.round((Number(input) || 0) + (Number(cached) || 0) * 0.1 + (Number(output) || 0) * 6);
+}
+
+function shortModelName(label) {
+  const s = String(label || '').trim();
+  if (!s) return 'Model';
+  return s
+    .replace(/^Gemini\s+\d+(?:\.\d+)?\s+/i, '')
+    .replace(/^Orchestrator\s*\([^)]*\)/i, 'Orch')
+    .replace(/\s*\(Medium\)$/i, ' Med')
+    .replace(/\s*\(High\)$/i, ' High')
+    .replace(/\s*\(Low\)$/i, ' Low')
+    .replace(/\s*\(Xhigh\)$/i, ' XHigh')
+    .trim();
+}
+
 function sigVersion(pricingVersion) {
   return `${String(pricingVersion || '')}|${STORE_SCHEMA_TAG}`;
 }
@@ -96,6 +122,44 @@ export class CostStore {
       );
       CREATE INDEX IF NOT EXISTS idx_quota_cycles_lookup
         ON quota_cycles (group_kind, window_kind, cycle_end_ms DESC);
+
+      CREATE TABLE IF NOT EXISTS quota_delta_state (
+        account_id TEXT NOT NULL DEFAULT '',
+        group_kind TEXT NOT NULL,
+        window_kind TEXT NOT NULL,
+        cycle_key TEXT NOT NULL,
+        used_pct REAL NOT NULL DEFAULT 0,
+        observed_at INTEGER NOT NULL,
+        models_json TEXT NOT NULL DEFAULT '{}',
+        PRIMARY KEY (account_id, group_kind, window_kind)
+      );
+
+      CREATE TABLE IF NOT EXISTS quota_deltas (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id TEXT NOT NULL DEFAULT '',
+        group_kind TEXT NOT NULL,
+        window_kind TEXT NOT NULL,
+        cycle_key TEXT NOT NULL,
+        start_ms INTEGER NOT NULL,
+        end_ms INTEGER NOT NULL,
+        delta_pct REAL NOT NULL,
+        is_pure INTEGER NOT NULL DEFAULT 0,
+        strategy_kind TEXT NOT NULL DEFAULT 'single',
+        primary_model_id TEXT NOT NULL DEFAULT '',
+        primary_model_label TEXT NOT NULL DEFAULT '',
+        combo_key TEXT NOT NULL DEFAULT '',
+        combo_label TEXT NOT NULL DEFAULT '',
+        turns INTEGER NOT NULL DEFAULT 0,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        cached_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        billed_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        models_json TEXT NOT NULL DEFAULT '[]'
+      );
+      CREATE INDEX IF NOT EXISTS idx_quota_deltas_lookup
+        ON quota_deltas (account_id, window_kind, end_ms DESC);
     `);
 
     const cols = new Set(this.db.prepare('PRAGMA table_info(sessions)').all().map((r) => r.name));
@@ -509,6 +573,93 @@ export class CostStore {
       WHERE (? = '' OR account_id = ?) AND group_kind = ? AND window_kind = ?
       ORDER BY cycle_end_ms DESC
       LIMIT ?
+    `);
+
+    this._stmtCumulativeModelsGemini = this.db.prepare(`
+      SELECT
+        m.model_id AS model_id,
+        MAX(m.model_label) AS model_label,
+        COALESCE(SUM(m.turns), 0) AS turns,
+        COALESCE(SUM(m.input_tokens), 0) AS input_tokens,
+        COALESCE(SUM(m.cached_tokens), 0) AS cached_tokens,
+        COALESCE(SUM(m.output_tokens), 0) AS output_tokens,
+        COALESCE(SUM(m.total_tokens), 0) AS total_tokens,
+        COALESCE(SUM(m.cost_usd), 0) AS cost_usd
+      FROM session_models m
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${acctFilter} AND NOT ${is3pExpr}
+      GROUP BY m.model_id
+    `);
+    this._stmtCumulativeModels3p = this.db.prepare(`
+      SELECT
+        m.model_id AS model_id,
+        MAX(m.model_label) AS model_label,
+        COALESCE(SUM(m.turns), 0) AS turns,
+        COALESCE(SUM(m.input_tokens), 0) AS input_tokens,
+        COALESCE(SUM(m.cached_tokens), 0) AS cached_tokens,
+        COALESCE(SUM(m.output_tokens), 0) AS output_tokens,
+        COALESCE(SUM(m.total_tokens), 0) AS total_tokens,
+        COALESCE(SUM(m.cost_usd), 0) AS cost_usd
+      FROM session_models m
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = 'quota' AND ${acctFilter} AND ${is3pExpr}
+      GROUP BY m.model_id
+    `);
+    this._stmtGetDeltaState = this.db.prepare(`
+      SELECT * FROM quota_delta_state
+      WHERE account_id = ? AND group_kind = ? AND window_kind = ?
+    `);
+    this._stmtUpsertDeltaState = this.db.prepare(`
+      INSERT INTO quota_delta_state (
+        account_id, group_kind, window_kind, cycle_key, used_pct, observed_at, models_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(account_id, group_kind, window_kind) DO UPDATE SET
+        cycle_key = excluded.cycle_key,
+        used_pct = excluded.used_pct,
+        observed_at = excluded.observed_at,
+        models_json = excluded.models_json
+    `);
+    this._stmtInsertQuotaDelta = this.db.prepare(`
+      INSERT INTO quota_deltas (
+        account_id, group_kind, window_kind, cycle_key, start_ms, end_ms, delta_pct,
+        is_pure, strategy_kind, primary_model_id, primary_model_label, combo_key, combo_label,
+        turns, input_tokens, cached_tokens, output_tokens, total_tokens, billed_tokens, cost_usd, models_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    this._stmtGetQuotaDeltas = this.db.prepare(`
+      SELECT * FROM quota_deltas
+      WHERE (? = '' OR account_id = ?) AND window_kind = ? AND end_ms >= ?
+      ORDER BY end_ms DESC
+    `);
+    this._stmtSessionModelsAll = this.db.prepare(`
+      SELECT
+        m.conversation_id AS conversation_id,
+        m.model_id AS model_id,
+        m.model_label AS model_label,
+        m.turns AS turns,
+        m.input_tokens AS input_tokens,
+        m.cached_tokens AS cached_tokens,
+        m.output_tokens AS output_tokens,
+        m.total_tokens AS total_tokens,
+        m.cost_usd AS cost_usd
+      FROM session_models m
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = ? AND ${acctFilter}
+    `);
+    this._stmtSessionModelsSince = this.db.prepare(`
+      SELECT
+        m.conversation_id AS conversation_id,
+        m.model_id AS model_id,
+        m.model_label AS model_label,
+        m.turns AS turns,
+        m.input_tokens AS input_tokens,
+        m.cached_tokens AS cached_tokens,
+        m.output_tokens AS output_tokens,
+        m.total_tokens AS total_tokens,
+        m.cost_usd AS cost_usd
+      FROM session_models m
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = ? AND ${acctFilter} AND ${sinceFilter('s.')}
     `);
   }
 
@@ -1019,10 +1170,142 @@ export class CostStore {
           now,
           now
         );
+        this._recordQuotaDelta(acct, groupKind, windowKind, cycleKey, usedPct, now);
         recorded++;
       }
     }
     return recorded;
+  }
+
+  _snapshotGroupModelTotals(accountId, groupKind) {
+    const effAcct = this._effectiveAccountFilter(accountId || 'all');
+    const stmt = groupKind === '3p' ? this._stmtCumulativeModels3p : this._stmtCumulativeModelsGemini;
+    const rows = stmt.all(effAcct, effAcct);
+    const out = {};
+    for (const r of rows) {
+      out[r.model_id] = {
+        label: r.model_label || r.model_id,
+        turns: Number(r.turns) || 0,
+        inputTokens: Number(r.input_tokens) || 0,
+        cachedTokens: Number(r.cached_tokens) || 0,
+        outputTokens: Number(r.output_tokens) || 0,
+        totalTokens: Number(r.total_tokens) || 0,
+        costUsd: Number(r.cost_usd) || 0,
+      };
+    }
+    return out;
+  }
+
+  _recordQuotaDelta(acct, groupKind, windowKind, cycleKey, usedPct, now) {
+    try {
+      const currModels = this._snapshotGroupModelTotals(acct, groupKind);
+      const currJson = JSON.stringify(currModels);
+      const prev = this._stmtGetDeltaState.get(acct, groupKind, windowKind);
+
+      if (!prev || prev.cycle_key !== cycleKey || usedPct < Number(prev.used_pct) - 0.5) {
+        this._stmtUpsertDeltaState.run(acct, groupKind, windowKind, cycleKey, usedPct, now, currJson);
+        return;
+      }
+
+      const prevPct = Number(prev.used_pct) || 0;
+      const deltaPct = Number((usedPct - prevPct).toFixed(3));
+      // Wait for an observable quota tick (>= 0.05%) before recording a delta
+      if (deltaPct < 0.05) return;
+
+      let prevModels = {};
+      try {
+        prevModels = JSON.parse(prev.models_json || '{}') || {};
+      } catch {}
+
+      const active = [];
+      for (const [modelId, curr] of Object.entries(currModels)) {
+        const p = prevModels[modelId] || {};
+        const dTurns = Math.max(0, curr.turns - (Number(p.turns) || 0));
+        const dIn = Math.max(0, curr.inputTokens - (Number(p.inputTokens) || 0));
+        const dCache = Math.max(0, curr.cachedTokens - (Number(p.cachedTokens) || 0));
+        const dOut = Math.max(0, curr.outputTokens - (Number(p.outputTokens) || 0));
+        const dTok = Math.max(0, curr.totalTokens - (Number(p.totalTokens) || 0));
+        const dCost = Math.max(0, curr.costUsd - (Number(p.costUsd) || 0));
+        if (dTok <= 0 && dTurns <= 0) continue;
+        active.push({
+          modelId,
+          modelLabel: curr.label || modelId,
+          turns: dTurns,
+          inputTokens: dIn,
+          cachedTokens: dCache,
+          outputTokens: dOut,
+          totalTokens: dTok,
+          costUsd: dCost,
+        });
+      }
+
+      if (active.length > 0) {
+        active.sort((a, b) => (b.costUsd - a.costUsd) || (b.totalTokens - a.totalTokens));
+        const sumTurns = active.reduce((s, m) => s + m.turns, 0);
+        const sumIn = active.reduce((s, m) => s + m.inputTokens, 0);
+        const sumCache = active.reduce((s, m) => s + m.cachedTokens, 0);
+        const sumOut = active.reduce((s, m) => s + m.outputTokens, 0);
+        const sumTok = active.reduce((s, m) => s + m.totalTokens, 0);
+        const sumCost = active.reduce((s, m) => s + m.costUsd, 0);
+        const sumBilled = computeBilledTokens(sumIn, sumCache, sumOut);
+
+        const hasOrch = active.some((m) => isOrchestratorModelId(m.modelId));
+        const nonOrch = active.filter((m) => !isOrchestratorModelId(m.modelId));
+        const top = active[0];
+        const topShare = sumCost > 0 ? top.costUsd / sumCost : (sumTok > 0 ? top.totalTokens / sumTok : 0);
+
+        let strategyKind = 'mixed';
+        let isPure = 0;
+        let comboKey = '';
+        let comboLabel = '';
+
+        if (hasOrch) {
+          strategyKind = 'orchestrator';
+          const nonOrchCost = nonOrch.reduce((s, m) => s + m.costUsd, 0);
+          const exec = nonOrch[0] || null;
+          isPure = nonOrch.length <= 1 || (exec && nonOrchCost > 0 && exec.costUsd / nonOrchCost >= 0.85) ? 1 : 0;
+          comboKey = exec ? `combo:orch+${exec.modelId}` : 'combo:orch';
+          comboLabel = exec ? `Orch + ${shortModelName(exec.modelLabel)}` : (top.modelLabel || 'Orchestrator');
+        } else if (active.length === 1 || topShare >= 0.92) {
+          strategyKind = 'single';
+          isPure = 1;
+        }
+
+        this._stmtInsertQuotaDelta.run(
+          acct,
+          groupKind,
+          windowKind,
+          cycleKey,
+          Number(prev.observed_at) || now,
+          now,
+          deltaPct,
+          isPure,
+          strategyKind,
+          top.modelId,
+          top.modelLabel,
+          comboKey,
+          comboLabel,
+          sumTurns,
+          sumIn,
+          sumCache,
+          sumOut,
+          sumTok,
+          sumBilled,
+          sumCost,
+          JSON.stringify(active.map((m) => ({
+            id: m.modelId,
+            label: m.modelLabel,
+            turns: m.turns,
+            totalTokens: m.totalTokens,
+            costUsd: Number(m.costUsd.toFixed(6)),
+          })))
+        );
+      }
+
+      this._stmtUpsertDeltaState.run(acct, groupKind, windowKind, cycleKey, usedPct, now, currJson);
+    } catch {
+      // Never block live quota recording on delta capture errors
+    }
   }
 
   _buildQuotaSeries(groupKind, windowKind, limit = 16, accountId = 'all') {
@@ -1145,6 +1428,288 @@ export class CostStore {
         weekly: this._buildQuotaSeries('3p', 'weekly', limitPerSeries, accountId),
         '5h': this._buildQuotaSeries('3p', '5h', limitPerSeries, accountId),
       },
+    };
+  }
+
+  _getPoolUsdPerPct(accountId = 'all') {
+    const qh = this.getQuotaEfficiencyHistory(12, accountId);
+    const pick = (series) => {
+      if (!series) return null;
+      if (series.current && !series.current.lowSample && series.current.usdPerPct != null && series.current.usdPerPct > 0) {
+        return series.current.usdPerPct;
+      }
+      if (series.baselineAvgEstFullUsd != null && series.baselineAvgEstFullUsd > 0) {
+        return Number((series.baselineAvgEstFullUsd / 100).toFixed(4));
+      }
+      if (series.current && series.current.usdPerPct != null && series.current.usdPerPct > 0) {
+        return series.current.usdPerPct;
+      }
+      return null;
+    };
+    return {
+      gemini: {
+        '5h': pick(qh.gemini['5h']),
+        weekly: pick(qh.gemini.weekly),
+      },
+      '3p': {
+        '5h': pick(qh['3p']['5h']),
+        weekly: pick(qh['3p'].weekly),
+      },
+    };
+  }
+
+  _buildComparisonPeriod(billingMode, accountId, cutoffMs, windowKind, poolRates) {
+    const mode = billingMode === 'payg' ? 'payg' : 'quota';
+    const acct = this._normalizeAccountFilter(accountId);
+    const rows = cutoffMs > 0
+      ? this._stmtSessionModelsSince.all(mode, acct, acct, new Date(cutoffMs).toISOString(), cutoffMs)
+      : this._stmtSessionModelsAll.all(mode, acct, acct);
+
+    // Group rows by conversation to classify Single vs Orchestrator vs Multi-model sessions
+    const convMap = new Map();
+    for (const r of rows) {
+      let arr = convMap.get(r.conversation_id);
+      if (!arr) {
+        arr = [];
+        convMap.set(r.conversation_id, arr);
+      }
+      arr.push({
+        modelId: r.model_id,
+        modelLabel: r.model_label || r.model_id,
+        turns: Number(r.turns) || 0,
+        inputTokens: Number(r.input_tokens) || 0,
+        cachedTokens: Number(r.cached_tokens) || 0,
+        outputTokens: Number(r.output_tokens) || 0,
+        totalTokens: Number(r.total_tokens) || 0,
+        costUsd: Number(r.cost_usd) || 0,
+      });
+    }
+
+    const makeBucket = (key, label, kind = 'model', groupKind = 'gemini') => ({
+      key,
+      label,
+      kind,
+      groupKind,
+      sessions: 0,
+      turns: 0,
+      inputTokens: 0,
+      cachedTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      billedTokens: 0,
+      costUsd: 0,
+      exactDeltaPct: 0,
+      exactTokens: 0,
+      exactBilled: 0,
+      exactSamples: 0,
+    });
+
+    const strategyBuckets = new Map();
+    const modelBuckets = new Map();
+    const comboBuckets = new Map();
+
+    const addUsage = (bucket, u, incSession = false) => {
+      if (incSession) bucket.sessions += 1;
+      bucket.turns += u.turns;
+      bucket.inputTokens += u.inputTokens;
+      bucket.cachedTokens += u.cachedTokens;
+      bucket.outputTokens += u.outputTokens;
+      bucket.totalTokens += u.totalTokens;
+      bucket.billedTokens += computeBilledTokens(u.inputTokens, u.cachedTokens, u.outputTokens);
+      bucket.costUsd += u.costUsd;
+    };
+
+    for (const models of convMap.values()) {
+      const hasOrch = models.some((m) => isOrchestratorModelId(m.modelId));
+      const nonOrch = models.filter((m) => !isOrchestratorModelId(m.modelId));
+      const convTotals = {
+        turns: 0,
+        inputTokens: 0,
+        cachedTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        costUsd: 0,
+      };
+      let cost3p = 0;
+      let costGem = 0;
+      for (const m of models) {
+        convTotals.turns += m.turns;
+        convTotals.inputTokens += m.inputTokens;
+        convTotals.cachedTokens += m.cachedTokens;
+        convTotals.outputTokens += m.outputTokens;
+        convTotals.totalTokens += m.totalTokens;
+        convTotals.costUsd += m.costUsd;
+        if (is3pModelId(m.modelId)) cost3p += m.costUsd;
+        else costGem += m.costUsd;
+
+        // Per-model bucket
+        let mb = modelBuckets.get(m.modelId);
+        if (!mb) {
+          mb = makeBucket(m.modelId, m.modelLabel, 'model', is3pModelId(m.modelId) ? '3p' : 'gemini');
+          modelBuckets.set(m.modelId, mb);
+        }
+        addUsage(mb, m, true);
+      }
+
+      const dominantGroup = cost3p > costGem ? '3p' : 'gemini';
+      const stratKey = hasOrch ? 'orchestrator' : models.length >= 2 ? 'multi' : 'single';
+      let sb = strategyBuckets.get(stratKey);
+      if (!sb) {
+        sb = makeBucket(stratKey, stratKey, 'strategy', dominantGroup);
+        strategyBuckets.set(stratKey, sb);
+      }
+      addUsage(sb, convTotals, true);
+
+      // Track Orchestrator + Executor combo as a directly comparable row
+      if (hasOrch && nonOrch.length > 0) {
+        nonOrch.sort((a, b) => (b.costUsd - a.costUsd) || (b.totalTokens - a.totalTokens));
+        const exec = nonOrch[0];
+        const comboKey = `combo:orch+${exec.modelId}`;
+        const comboLabel = `Orch + ${shortModelName(exec.modelLabel)}`;
+        let cb = comboBuckets.get(comboKey);
+        if (!cb) {
+          cb = makeBucket(comboKey, comboLabel, 'combo', is3pModelId(exec.modelId) ? '3p' : 'gemini');
+          comboBuckets.set(comboKey, cb);
+        }
+        addUsage(cb, convTotals, true);
+      }
+    }
+
+    // Merge real exact quota_deltas (for quota billing only)
+    let totalDeltaSamples = 0;
+    let pureDeltaSamples = 0;
+    if (mode === 'quota') {
+      const deltas = this._stmtGetQuotaDeltas.all(acct, acct, windowKind, cutoffMs);
+      totalDeltaSamples = deltas.length;
+      for (const d of deltas) {
+        if (!d.is_pure) continue;
+        pureDeltaSamples += 1;
+        const dPct = Number(d.delta_pct) || 0;
+        const dTok = Number(d.total_tokens) || 0;
+        const dBilled = Number(d.billed_tokens) || 0;
+        if (dPct <= 0 || dTok <= 0) continue;
+
+        const sb = strategyBuckets.get(d.strategy_kind);
+        if (sb) {
+          sb.exactDeltaPct += dPct;
+          sb.exactTokens += dTok;
+          sb.exactBilled += dBilled;
+          sb.exactSamples += 1;
+        }
+        if (d.strategy_kind === 'single' && d.primary_model_id) {
+          const mb = modelBuckets.get(d.primary_model_id);
+          if (mb) {
+            mb.exactDeltaPct += dPct;
+            mb.exactTokens += dTok;
+            mb.exactBilled += dBilled;
+            mb.exactSamples += 1;
+          }
+        } else if (d.strategy_kind === 'orchestrator' && d.combo_key) {
+          const cb = comboBuckets.get(d.combo_key);
+          if (cb) {
+            cb.exactDeltaPct += dPct;
+            cb.exactTokens += dTok;
+            cb.exactBilled += dBilled;
+            cb.exactSamples += 1;
+          }
+        }
+      }
+    }
+
+    const finalize = (b) => {
+      const promptTokens = b.inputTokens + b.cachedTokens;
+      const cacheHitRatio = promptTokens > 0
+        ? Number(((b.cachedTokens / promptTokens) * 100).toFixed(1))
+        : 0;
+      const turns = b.turns;
+      const sessions = b.sessions;
+      const costPerTurn = turns > 0 ? b.costUsd / turns : 0;
+      const costPerSession = sessions > 0 ? b.costUsd / sessions : 0;
+      const outPerTurn = turns > 0 ? Math.round(b.outputTokens / turns) : 0;
+      const uncachedInPerTurn = turns > 0 ? Math.round(b.inputTokens / turns) : 0;
+      const turnsPerSession = sessions > 0 ? Number((turns / sessions).toFixed(1)) : 0;
+
+      const usdPer1Pct = mode === 'quota' ? (poolRates?.[b.groupKind]?.[windowKind] || null) : null;
+      const estQuotaPct = usdPer1Pct && usdPer1Pct > 0 && b.costUsd > 0
+        ? Number((b.costUsd / usdPer1Pct).toFixed(2))
+        : null;
+      const estTokensPerPct = estQuotaPct && estQuotaPct > 0
+        ? Math.round(b.totalTokens / estQuotaPct)
+        : null;
+      const estBilledPerPct = estQuotaPct && estQuotaPct > 0
+        ? Math.round(b.billedTokens / estQuotaPct)
+        : null;
+
+      const hasExact = b.exactSamples > 0 && b.exactDeltaPct >= 0.25 && b.exactTokens > 0;
+      const exactTokensPerPct = hasExact ? Math.round(b.exactTokens / b.exactDeltaPct) : null;
+      const exactBilledPerPct = hasExact ? Math.round(b.exactBilled / b.exactDeltaPct) : null;
+
+      return {
+        key: b.key,
+        label: b.label,
+        kind: b.kind,
+        groupKind: b.groupKind,
+        sessions,
+        turns,
+        turnsPerSession,
+        inputTokens: b.inputTokens,
+        cachedTokens: b.cachedTokens,
+        outputTokens: b.outputTokens,
+        totalTokens: b.totalTokens,
+        billedTokens: b.billedTokens,
+        costUsd: Number(b.costUsd.toFixed(6)),
+        cacheHitRatio,
+        costPerTurn: Number(costPerTurn.toFixed(6)),
+        costPerSession: Number(costPerSession.toFixed(6)),
+        outPerTurn,
+        uncachedInPerTurn,
+        estQuotaPct,
+        estTokensPerPct,
+        estBilledPerPct,
+        exactTokensPerPct,
+        exactBilledPerPct,
+        exactSamples: b.exactSamples,
+        exactDeltaPct: Number(b.exactDeltaPct.toFixed(2)),
+        rateSource: hasExact ? 'exact' : estTokensPerPct != null ? 'calibrated' : 'plan',
+      };
+    };
+
+    const stratOrder = { single: 0, orchestrator: 1, multi: 2 };
+    const strategies = [...strategyBuckets.values()]
+      .filter((b) => b.turns > 0)
+      .map(finalize)
+      .sort((a, b) => (stratOrder[a.key] ?? 9) - (stratOrder[b.key] ?? 9));
+
+    const models = [...comboBuckets.values(), ...modelBuckets.values()]
+      .filter((b) => b.turns > 0)
+      .map(finalize)
+      .sort((a, b) => (b.costUsd - a.costUsd) || (b.totalTokens - a.totalTokens));
+
+    return {
+      windowKind,
+      strategies,
+      models,
+      deltaSummary: {
+        totalSamples: totalDeltaSamples,
+        pureSamples: pureDeltaSamples,
+        windowKind,
+      },
+    };
+  }
+
+  getEfficiencyComparison(accountId = 'all', billingMode = 'quota') {
+    const poolRates = this._getPoolUsdPerPct(accountId);
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const cutoff7Ms = Date.now() - 7 * 86400 * 1000;
+    const cutoff30Ms = Date.now() - 30 * 86400 * 1000;
+
+    return {
+      poolRates,
+      today: this._buildComparisonPeriod(billingMode, accountId, todayStart, '5h', poolRates),
+      last7Days: this._buildComparisonPeriod(billingMode, accountId, cutoff7Ms, 'weekly', poolRates),
+      last30Days: this._buildComparisonPeriod(billingMode, accountId, cutoff30Ms, 'weekly', poolRates),
+      allTime: this._buildComparisonPeriod(billingMode, accountId, 0, 'weekly', poolRates),
     };
   }
 

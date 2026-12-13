@@ -401,6 +401,10 @@ app.api(
     const quotaCalibration = computeQuotaCalibration(liveQuota, calAccount);
     const totalCost = costStore.getTotalUsageSummary(snap.cost?.currency || 'USD', selectedAccount);
     const quotaHistory = costStore.getQuotaEfficiencyHistory(16, selectedAccount);
+    const efficiencyCompare = {
+      quota: costStore.getEfficiencyComparison(selectedAccount, 'quota'),
+      payg: costStore.getEfficiencyComparison(selectedAccount, 'payg'),
+    };
     const accounts = costStore.listAccounts();
 
     const subSig = snap.details.spawnedSubagents
@@ -450,6 +454,8 @@ app.api(
       liveQuota?.fetchedAt || '',
       quotaHistory?.gemini?.weekly?.current?.updatedAt || 0,
       quotaHistory?.gemini?.weekly?.cycles?.length || 0,
+      efficiencyCompare?.quota?.allTime?.deltaSummary?.totalSamples || 0,
+      efficiencyCompare?.quota?.today?.deltaSummary?.totalSamples || 0,
     ].join('|');
 
     if (data.etag && data.etag === etag) {
@@ -466,6 +472,7 @@ app.api(
       liveQuota,
       quotaCalibration,
       quotaHistory,
+      efficiencyCompare,
       etag,
     };
   },
@@ -483,6 +490,10 @@ app.api(
     const calAccount = selectedAccount === 'all' ? (activeAccount?.id || 'all') : selectedAccount;
     const quotaCalibration = computeQuotaCalibration(liveQuota, calAccount);
     const quotaHistory = costStore.getQuotaEfficiencyHistory(16, selectedAccount);
+    const efficiencyCompare = {
+      quota: costStore.getEfficiencyComparison(selectedAccount, 'quota'),
+      payg: costStore.getEfficiencyComparison(selectedAccount, 'payg'),
+    };
     const accounts = costStore.listAccounts();
     return {
       ok: Boolean(liveQuota),
@@ -493,6 +504,7 @@ app.api(
       liveQuota,
       quotaCalibration,
       quotaHistory,
+      efficiencyCompare,
       error: liveQuota ? null : liveQuotaCache.error,
     };
   },

@@ -37,6 +37,8 @@
   const savedCustomWeekly = Number(localStorage.getItem('context_panel_custom_weekly')) || 100;
   const savedQhGroup = localStorage.getItem('context_panel_qh_group');
   const savedQhWindow = localStorage.getItem('context_panel_qh_window');
+  const savedCmpView = localStorage.getItem('context_panel_cmp_view');
+  const savedCmpMetric = localStorage.getItem('context_panel_cmp_metric');
   const savedLang = localStorage.getItem('context_panel_lang');
   const rawSavedFontScale = Number(localStorage.getItem('context_panel_font_scale'));
   const MAX_FONT_SCALE = 4;
@@ -115,6 +117,27 @@
       allDrilldowns: 'Tüm detaylar',
       planSetupTitle: 'Planınızı seçin',
       planSetupDesc: 'Henüz yeterli kota verisi yok. Kota % hesaplaması için planınızı seçin:',
+      cmpTitle: 'Verim Kıyaslama',
+      cmpModels: 'Model',
+      cmpModes: 'Mod',
+      cmpRaw: 'Tok/1%',
+      cmpBilled: 'Ağır./1%',
+      cmpRawPayg: 'Tok/$',
+      cmpBilledPayg: 'Ağır./$',
+      cmpColName: 'Model / Mod',
+      cmpColRate: 'Verim',
+      cmpColCache: 'Önbel.',
+      cmpColTurn: '$/tur',
+      cmpColQuota: 'Kota',
+      cmpColTurns: 'Tur',
+      cmpSingle: 'Tek Model',
+      cmpOrch: 'Orchestrator',
+      cmpMulti: 'Çoklu Model',
+      cmpExact: 'gerçek',
+      cmpEst: 'tahmin',
+      cmpEmpty: 'Bu dönem için kıyaslanacak model verisi yok.',
+      cmpFootExact: 'gerçek = saf kota düşüşünden ölçüldü · ~ = havuz $/1% tahmini',
+      cmpFootEst: '~ = havuz $/1% tahmini · canlı kota düştükçe gerçek ölçüm eklenir',
     },
     en: {
       tabBreakdown: 'Breakdown',
@@ -185,6 +208,27 @@
       allDrilldowns: 'All drill-downs',
       planSetupTitle: 'Select your plan',
       planSetupDesc: 'Not enough quota data yet. Pick your plan for Quota % estimates:',
+      cmpTitle: 'Efficiency Compare',
+      cmpModels: 'Models',
+      cmpModes: 'Modes',
+      cmpRaw: 'Tok/1%',
+      cmpBilled: 'Billed/1%',
+      cmpRawPayg: 'Tok/$',
+      cmpBilledPayg: 'Billed/$',
+      cmpColName: 'Model / Mode',
+      cmpColRate: 'Rate',
+      cmpColCache: 'Cache',
+      cmpColTurn: '$/turn',
+      cmpColQuota: 'Quota',
+      cmpColTurns: 'Turns',
+      cmpSingle: 'Single Model',
+      cmpOrch: 'Orchestrator',
+      cmpMulti: 'Multi-Model',
+      cmpExact: 'exact',
+      cmpEst: 'est',
+      cmpEmpty: 'No model data to compare for this period.',
+      cmpFootExact: 'exact = measured from pure quota ticks · ~ = pool $/1% estimate',
+      cmpFootEst: '~ = pool $/1% estimate · exact samples auto-record as live quota ticks',
     },
   };
 
@@ -201,6 +245,8 @@
     costBilling: ['auto', 'quota', 'payg'].includes(savedCostBilling) ? savedCostBilling : 'auto',
     quotaHistGroup: savedQhGroup === '3p' ? '3p' : 'gemini',
     quotaHistWindow: savedQhWindow === '5h' ? '5h' : 'weekly',
+    cmpView: savedCmpView === 'strategies' ? 'strategies' : 'models',
+    cmpMetric: savedCmpMetric === 'billed' ? 'billed' : 'tok',
     planMode: ['auto', 'free', 'pro', 'ultra', 'custom'].includes(savedPlanMode) ? savedPlanMode : 'auto',
     planConfigured: Boolean(savedPlanMode),
     customWeeklyUsd: Math.max(5, savedCustomWeekly),
@@ -1288,6 +1334,7 @@
 
     if (!hasAnyQuota && !hasAnyPayg) {
       body.innerHTML = `<div class="cost-note">${esc(t('noCostData'))}</div>`;
+      renderEfficiencyCompareCard(snap, 'session', isPayg, null, false);
       renderQuotaHistoryCard(snap, false);
       return false;
     }
@@ -1481,8 +1528,305 @@
       ${heroHtml}
       ${modelAccordions || topConvsHtml ? `<div class="accordions">${modelAccordions}${topConvsHtml}</div>` : ''}
     `;
+    renderEfficiencyCompareCard(snap, activeRange, isPayg, plan, true);
     renderQuotaHistoryCard(snap, !isPayg);
     return true;
+  }
+
+  function buildSessionComparison(snap, isPayg, poolRates, plan) {
+    const mode = isPayg ? 'payg' : 'quota';
+    const rawModels = (snap?.details?.modelUsage || []).filter(
+      (m) => (m.billingMode || 'quota') === mode && (Number(m.turns) || 0) > 0
+    );
+    const windowKind = '5h';
+    if (rawModels.length === 0) {
+      return { windowKind, strategies: [], models: [], deltaSummary: { totalSamples: 0, pureSamples: 0, windowKind } };
+    }
+
+    const is3p = (id) => /^(?:claude|gpt|o1|o3|o4)/i.test(String(id || ''));
+    const isOrch = (id) => /orchestrator/i.test(String(id || ''));
+    const shortName = (lbl) =>
+      String(lbl || '')
+        .replace(/^Gemini\s+\d+(?:\.\d+)?\s+/i, '')
+        .replace(/^Orchestrator\s*\([^)]*\)/i, 'Orch')
+        .replace(/\s*\(Medium\)$/i, ' Med')
+        .replace(/\s*\(High\)$/i, ' High')
+        .replace(/\s*\(Low\)$/i, ' Low')
+        .replace(/\s*\(Xhigh\)$/i, ' XHigh')
+        .trim();
+
+    const planUsdPer1Pct = plan && plan.fiveHourUsd > 0 ? plan.fiveHourUsd / 100 : null;
+    const finalize = (item) => {
+      const prompt = item.inputTokens + item.cachedTokens;
+      const cacheHitRatio = prompt > 0 ? Number(((item.cachedTokens / prompt) * 100).toFixed(1)) : 0;
+      const billedTokens = Math.round(item.inputTokens + item.cachedTokens * 0.1 + item.outputTokens * 6);
+      const costPerTurn = item.turns > 0 ? item.costUsd / item.turns : 0;
+      const outPerTurn = item.turns > 0 ? Math.round(item.outputTokens / item.turns) : 0;
+      const usdPer1Pct = !isPayg ? (poolRates?.[item.groupKind]?.[windowKind] || planUsdPer1Pct) : null;
+      const estQuotaPct = usdPer1Pct && usdPer1Pct > 0 && item.costUsd > 0
+        ? Number((item.costUsd / usdPer1Pct).toFixed(2))
+        : null;
+      const estTokensPerPct = estQuotaPct && estQuotaPct > 0 ? Math.round(item.totalTokens / estQuotaPct) : null;
+      const estBilledPerPct = estQuotaPct && estQuotaPct > 0 ? Math.round(billedTokens / estQuotaPct) : null;
+      return {
+        ...item,
+        billedTokens,
+        cacheHitRatio,
+        costPerTurn,
+        costPerSession: item.costUsd,
+        outPerTurn,
+        turnsPerSession: item.turns,
+        estQuotaPct,
+        estTokensPerPct,
+        estBilledPerPct,
+        exactTokensPerPct: null,
+        exactBilledPerPct: null,
+        exactSamples: 0,
+        exactDeltaPct: 0,
+        rateSource: poolRates?.[item.groupKind]?.[windowKind] ? 'calibrated' : 'plan',
+      };
+    };
+
+    const models = rawModels.map((m) =>
+      finalize({
+        key: m.id,
+        label: m.label || m.id,
+        kind: 'model',
+        groupKind: is3p(m.id) ? '3p' : 'gemini',
+        sessions: 1,
+        turns: Number(m.turns) || 0,
+        inputTokens: Number(m.inputTokens) || 0,
+        cachedTokens: Number(m.cachedTokens) || 0,
+        outputTokens: Number(m.outputTokens) || 0,
+        totalTokens: Number(m.totalTokens) || 0,
+        costUsd: Number(m.costUsd) || 0,
+      })
+    );
+
+    const hasOrch = rawModels.some((m) => isOrch(m.id));
+    const nonOrch = rawModels.filter((m) => !isOrch(m.id));
+    const total = rawModels.reduce(
+      (acc, m) => {
+        acc.turns += Number(m.turns) || 0;
+        acc.inputTokens += Number(m.inputTokens) || 0;
+        acc.cachedTokens += Number(m.cachedTokens) || 0;
+        acc.outputTokens += Number(m.outputTokens) || 0;
+        acc.totalTokens += Number(m.totalTokens) || 0;
+        acc.costUsd += Number(m.costUsd) || 0;
+        if (is3p(m.id)) acc.c3p += Number(m.costUsd) || 0;
+        else acc.cGem += Number(m.costUsd) || 0;
+        return acc;
+      },
+      { turns: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, totalTokens: 0, costUsd: 0, c3p: 0, cGem: 0 }
+    );
+    const domGroup = total.c3p > total.cGem ? '3p' : 'gemini';
+
+    if (hasOrch && nonOrch.length > 0) {
+      nonOrch.sort((a, b) => (Number(b.costUsd) - Number(a.costUsd)) || (Number(b.totalTokens) - Number(a.totalTokens)));
+      const exec = nonOrch[0];
+      models.unshift(
+        finalize({
+          key: `combo:orch+${exec.id}`,
+          label: `Orch + ${shortName(exec.label || exec.id)}`,
+          kind: 'combo',
+          groupKind: is3p(exec.id) ? '3p' : 'gemini',
+          sessions: 1,
+          turns: total.turns,
+          inputTokens: total.inputTokens,
+          cachedTokens: total.cachedTokens,
+          outputTokens: total.outputTokens,
+          totalTokens: total.totalTokens,
+          costUsd: total.costUsd,
+        })
+      );
+    }
+
+    const stratKey = hasOrch ? 'orchestrator' : rawModels.length >= 2 ? 'multi' : 'single';
+    const strategies = [
+      finalize({
+        key: stratKey,
+        label: stratKey,
+        kind: 'strategy',
+        groupKind: domGroup,
+        sessions: 1,
+        turns: total.turns,
+        inputTokens: total.inputTokens,
+        cachedTokens: total.cachedTokens,
+        outputTokens: total.outputTokens,
+        totalTokens: total.totalTokens,
+        costUsd: total.costUsd,
+      }),
+    ];
+
+    return { windowKind, strategies, models, deltaSummary: { totalSamples: 0, pureSamples: 0, windowKind } };
+  }
+
+  function renderEfficiencyCompareCard(snap, activeRange, isPayg, plan, visible = true) {
+    const box = $('body-efficiency-compare');
+    if (!box) return;
+    if (!visible) {
+      box.innerHTML = '';
+      return;
+    }
+
+    const cmpRoot = isPayg ? snap?.efficiencyCompare?.payg : snap?.efficiencyCompare?.quota;
+    const poolRates = cmpRoot?.poolRates || null;
+    const periodData =
+      activeRange === 'all'
+        ? cmpRoot?.allTime
+        : activeRange === '30d'
+          ? cmpRoot?.last30Days
+          : activeRange === '7d'
+            ? cmpRoot?.last7Days
+            : activeRange === 'today'
+              ? cmpRoot?.today
+              : buildSessionComparison(snap, isPayg, poolRates, plan);
+
+    if (!periodData) {
+      box.innerHTML = '';
+      return;
+    }
+
+    const winKind = periodData.windowKind || (activeRange === 'session' || activeRange === 'today' ? '5h' : 'weekly');
+    const winLabel = isPayg ? 'API' : (winKind === '5h' ? '5h' : t('qhWin7d'));
+    const periodLabelMap = {
+      session: t('periodSessionShort'),
+      today: t('periodTodayShort'),
+      '7d': t('period7dShort'),
+      '30d': t('period30dShort'),
+      all: t('periodAllShort'),
+    };
+    const view = state.cmpView === 'strategies' ? 'strategies' : 'models';
+    const metric = state.cmpMetric === 'billed' ? 'billed' : 'tok';
+    const rows = view === 'strategies' ? (periodData.strategies || []) : (periodData.models || []);
+
+    const headerHtml = `
+      <div class="qh-head">
+        <div class="qh-title-wrap">
+          <span class="qh-title">${esc(t('cmpTitle'))}</span>
+          <span class="qh-sub">${esc(periodLabelMap[activeRange] || '')} · ${esc(winLabel)}</span>
+        </div>
+        <div class="qh-controls">
+          <div class="segmented" role="group" aria-label="Compare grouping">
+            <button type="button" class="seg-btn${view === 'models' ? ' on' : ''}" data-cmp-view="models">${esc(t('cmpModels'))}</button>
+            <button type="button" class="seg-btn${view === 'strategies' ? ' on' : ''}" data-cmp-view="strategies">${esc(t('cmpModes'))}</button>
+          </div>
+          <div class="segmented" role="group" aria-label="Efficiency metric">
+            <button type="button" class="seg-btn${metric === 'tok' ? ' on' : ''}" data-cmp-metric="tok">${esc(isPayg ? t('cmpRawPayg') : t('cmpRaw'))}</button>
+            <button type="button" class="seg-btn${metric === 'billed' ? ' on' : ''}" data-cmp-metric="billed">${esc(isPayg ? t('cmpBilledPayg') : t('cmpBilled'))}</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    if (rows.length === 0) {
+      box.innerHTML = `
+        <div class="qh-card cmp-card">
+          ${headerHtml}
+          <div class="qh-empty">${esc(t('cmpEmpty'))}</div>
+        </div>
+      `;
+      return;
+    }
+
+    const planUsdPer1Pct = plan
+      ? ((winKind === '5h' ? plan.fiveHourUsd : plan.weeklyUsd) / 100)
+      : null;
+
+    const stratLabel = (k) => (k === 'orchestrator' ? t('cmpOrch') : k === 'multi' ? t('cmpMulti') : t('cmpSingle'));
+
+    // Compute display rate per row and find best rate for subtle highlight
+    const enriched = rows.slice(0, 10).map((r) => {
+      let rateVal = null;
+      let isExact = false;
+      let quotaPct = r.estQuotaPct;
+
+      if (isPayg) {
+        if (r.costUsd > 0) {
+          rateVal = Math.round((metric === 'billed' ? r.billedTokens : r.totalTokens) / r.costUsd);
+        }
+      } else {
+        const exactVal = metric === 'billed' ? r.exactBilledPerPct : r.exactTokensPerPct;
+        const estVal = metric === 'billed' ? r.estBilledPerPct : r.estTokensPerPct;
+        if (exactVal != null && exactVal > 0) {
+          rateVal = exactVal;
+          isExact = true;
+        } else if (estVal != null && estVal > 0) {
+          rateVal = estVal;
+        } else if (planUsdPer1Pct && planUsdPer1Pct > 0 && r.costUsd > 0) {
+          const pct = r.costUsd / planUsdPer1Pct;
+          quotaPct = Number(pct.toFixed(2));
+          rateVal = pct > 0 ? Math.round((metric === 'billed' ? r.billedTokens : r.totalTokens) / pct) : null;
+        }
+      }
+
+      return { ...r, _rateVal: rateVal, _isExact: isExact, _quotaPct: quotaPct };
+    });
+
+    const maxRate = enriched.reduce((m, r) => (r._rateVal != null && r._rateVal > m ? r._rateVal : m), 0);
+    const anyExact = enriched.some((r) => r._isExact);
+
+    const rowsHtml = enriched
+      .map((r) => {
+        const name = r.kind === 'strategy' ? stratLabel(r.key) : r.label;
+        const tag = r.kind === 'combo'
+          ? '<span class="cmp-tag combo">mix</span>'
+          : r._isExact
+            ? `<span class="cmp-tag exact" title="${r.exactSamples} Δ (${r.exactDeltaPct}%)">${esc(t('cmpExact'))}</span>`
+            : '';
+        const isBest = enriched.length > 1 && r._rateVal != null && r._rateVal === maxRate;
+        const rateStr = r._rateVal != null
+          ? `${!isPayg && !r._isExact ? '~' : ''}${fmtTok(r._rateVal)}`
+          : '—';
+        const cacheStr = `${r.cacheHitRatio.toFixed(0)}%`;
+        const turnCostStr = fmtUsd(r.costPerTurn);
+        const tailStr = isPayg
+          ? `${r.turns}t`
+          : r._quotaPct != null
+            ? `${r._quotaPct >= 10 ? r._quotaPct.toFixed(0) : r._quotaPct.toFixed(1)}%`
+            : '—';
+        const tip = [
+          `${name} (${r.sessions} conv · ${r.turns}t)`,
+          `In ${fmtTok(r.inputTokens)} · Cache ${fmtTok(r.cachedTokens)} (${r.cacheHitRatio}%) · Out ${fmtTok(r.outputTokens)}`,
+          `Out/turn ${fmtTok(r.outPerTurn)} · $/conv ${fmtUsd(r.costPerSession)}`,
+          r._isExact ? `Exact: ${r.exactSamples} ticks (${r.exactDeltaPct}% ${winKind})` : '',
+        ].filter(Boolean).join(' · ');
+
+        return `
+          <div class="cmp-row${isBest ? ' best' : ''}" title="${esc(tip)}">
+            <span class="cmp-c-name"><span class="cmp-name-txt">${esc(name)}</span>${tag}</span>
+            <span class="cmp-c-rate mono${isBest ? ' tone-good' : ''}">${esc(rateStr)}</span>
+            <span class="cmp-c-cache mono">${esc(cacheStr)}</span>
+            <span class="cmp-c-turn mono">${esc(turnCostStr)}</span>
+            <span class="cmp-c-quota mono">${esc(tailStr)}</span>
+          </div>
+        `;
+      })
+      .join('');
+
+    const deltaSum = periodData.deltaSummary || {};
+    const footText = isPayg
+      ? `${t('cmpRawPayg')} / ${t('cmpBilledPayg')} · Billed = in + 0.1×cache + 6×out`
+      : anyExact
+        ? `${t('cmpFootExact')} (${deltaSum.pureSamples || 0}Δ)`
+        : t('cmpFootEst');
+
+    box.innerHTML = `
+      <div class="qh-card cmp-card">
+        ${headerHtml}
+        <div class="qh-table">
+          <div class="cmp-row cmp-row-head">
+            <span>${esc(t('cmpColName'))}</span>
+            <span class="qh-r">${esc(isPayg ? (metric === 'billed' ? t('cmpBilledPayg') : t('cmpRawPayg')) : (metric === 'billed' ? t('cmpBilled') : t('cmpRaw')))}</span>
+            <span class="qh-r">${esc(t('cmpColCache'))}</span>
+            <span class="qh-r">${esc(t('cmpColTurn'))}</span>
+            <span class="qh-r">${esc(isPayg ? t('cmpColTurns') : t('cmpColQuota'))}</span>
+          </div>
+          ${rowsHtml}
+        </div>
+        <div class="qh-foot">${esc(footText)}</div>
+      </div>
+    `;
   }
 
   function fmtCycleDate(startMs, endMs, windowKind) {
@@ -2408,6 +2752,7 @@
               liveQuota: payload.liveQuota ?? state.snap.liveQuota,
               quotaCalibration: payload.quotaCalibration || state.snap.quotaCalibration,
               quotaHistory: payload.quotaHistory || state.snap.quotaHistory,
+              efficiencyCompare: payload.efficiencyCompare || state.snap.efficiencyCompare,
             };
             renderLiveQuota(state.snap);
             renderTopEfficiency(state.snap);
@@ -2490,6 +2835,26 @@
         if (hadTop) renderLiveQuota(state.snap);
         if (hadPeriod) renderTotalCost(state.snap);
       }
+    }
+    const cmpViewBtn = e.target.closest('[data-cmp-view]');
+    if (cmpViewBtn) {
+      e.stopPropagation();
+      state.cmpView = cmpViewBtn.dataset.cmpView === 'strategies' ? 'strategies' : 'models';
+      try {
+        localStorage.setItem('context_panel_cmp_view', state.cmpView);
+      } catch {}
+      if (state.snap) renderTotalCost(state.snap);
+      return;
+    }
+    const cmpMetricBtn = e.target.closest('[data-cmp-metric]');
+    if (cmpMetricBtn) {
+      e.stopPropagation();
+      state.cmpMetric = cmpMetricBtn.dataset.cmpMetric === 'billed' ? 'billed' : 'tok';
+      try {
+        localStorage.setItem('context_panel_cmp_metric', state.cmpMetric);
+      } catch {}
+      if (state.snap) renderTotalCost(state.snap);
+      return;
     }
     const qhGroupBtn = e.target.closest('[data-qh-group]');
     if (qhGroupBtn) {

@@ -94,6 +94,18 @@ const I18N = {
     burnPrefix: '~',
     noTurns: 'No recorded turns found for this conversation.',
     noTurnsHint: 'Send a message in Antigravity CLI/App or pass --conv <id> / --list.',
+    cmpTitle: 'Efficiency Compare',
+    cmpModels: 'Models',
+    cmpModes: 'Modes',
+    cmpRaw: 'Tok/1%',
+    cmpBilled: 'Billed/1%',
+    cmpRawPayg: 'Tok/$',
+    cmpBilledPayg: 'Billed/$',
+    cmpSingle: 'Single Model',
+    cmpOrch: 'Orchestrator',
+    cmpMulti: 'Multi-Model',
+    cmpExact: 'exact',
+    cmpEmpty: 'No model data to compare for this period.',
   },
   tr: {
     liveQuota: 'Canlı Kota',
@@ -147,6 +159,18 @@ const I18N = {
     burnPrefix: '~',
     noTurns: 'Bu konuşma için kayıtlı tur bulunamadı.',
     noTurnsHint: 'Antigravity CLI/App içinde mesaj gönderin veya --conv <id> / --list kullanın.',
+    cmpTitle: 'Verim Kıyaslama',
+    cmpModels: 'Model',
+    cmpModes: 'Mod',
+    cmpRaw: 'Tok/1%',
+    cmpBilled: 'Ağır./1%',
+    cmpRawPayg: 'Tok/$',
+    cmpBilledPayg: 'Ağır./$',
+    cmpSingle: 'Tek Model',
+    cmpOrch: 'Orchestrator',
+    cmpMulti: 'Çoklu Model',
+    cmpExact: 'gerçek',
+    cmpEmpty: 'Bu dönem için kıyaslanacak model verisi yok.',
   },
 };
 
@@ -506,6 +530,141 @@ function sectionHeader(keyNum, title, badge, isOpen, width, S) {
   return rowSplit(left, badge, width);
 }
 
+function renderEfficiencyCompareBlock(snap, activeRange, isPayg, plan, width, S, state, t) {
+  const cmpRoot = isPayg ? snap?.efficiencyCompare?.payg : snap?.efficiencyCompare?.quota;
+  const poolRates = cmpRoot?.poolRates || null;
+
+  let periodData = null;
+  if (activeRange === 'all') periodData = cmpRoot?.allTime;
+  else if (activeRange === '30d') periodData = cmpRoot?.last30Days;
+  else if (activeRange === '7d') periodData = cmpRoot?.last7Days;
+  else if (activeRange === 'today') periodData = cmpRoot?.today;
+  else {
+    const mode = isPayg ? 'payg' : 'quota';
+    const rawModels = (snap?.details?.modelUsage || []).filter(
+      (m) => (m.billingMode || 'quota') === mode && (Number(m.turns) || 0) > 0
+    );
+    const is3p = (id) => /^(?:claude|gpt|o1|o3|o4)/i.test(String(id || ''));
+    const isOrch = (id) => /orchestrator/i.test(String(id || ''));
+    const shortName = (lbl) =>
+      String(lbl || '')
+        .replace(/^Gemini\s+\d+(?:\.\d+)?\s+/i, '')
+        .replace(/^Orchestrator\s*\([^)]*\)/i, 'Orch')
+        .replace(/\s*\(Medium\)$/i, ' Med')
+        .replace(/\s*\(High\)$/i, ' High')
+        .replace(/\s*\(Low\)$/i, ' Low')
+        .trim();
+    const planUsdPer1Pct = plan && plan.fiveHourUsd > 0 ? plan.fiveHourUsd / 100 : null;
+    const fin = (it) => {
+      const prompt = it.inputTokens + it.cachedTokens;
+      const cacheHitRatio = prompt > 0 ? Number(((it.cachedTokens / prompt) * 100).toFixed(1)) : 0;
+      const billedTokens = Math.round(it.inputTokens + it.cachedTokens * 0.1 + it.outputTokens * 6);
+      const costPerTurn = it.turns > 0 ? it.costUsd / it.turns : 0;
+      const usdPer1Pct = !isPayg ? (poolRates?.[it.groupKind]?.['5h'] || planUsdPer1Pct) : null;
+      const estQuotaPct = usdPer1Pct && usdPer1Pct > 0 && it.costUsd > 0 ? Number((it.costUsd / usdPer1Pct).toFixed(2)) : null;
+      const estTokensPerPct = estQuotaPct && estQuotaPct > 0 ? Math.round(it.totalTokens / estQuotaPct) : null;
+      const estBilledPerPct = estQuotaPct && estQuotaPct > 0 ? Math.round(billedTokens / estQuotaPct) : null;
+      return { ...it, billedTokens, cacheHitRatio, costPerTurn, estQuotaPct, estTokensPerPct, estBilledPerPct, exactTokensPerPct: null, exactBilledPerPct: null, exactSamples: 0, exactDeltaPct: 0 };
+    };
+    const models = rawModels.map((m) => fin({
+      key: m.id, label: m.label || m.id, kind: 'model', groupKind: is3p(m.id) ? '3p' : 'gemini',
+      sessions: 1, turns: Number(m.turns) || 0, inputTokens: Number(m.inputTokens) || 0,
+      cachedTokens: Number(m.cachedTokens) || 0, outputTokens: Number(m.outputTokens) || 0,
+      totalTokens: Number(m.totalTokens) || 0, costUsd: Number(m.costUsd) || 0,
+    }));
+    const hasOrch = rawModels.some((m) => isOrch(m.id));
+    const nonOrch = rawModels.filter((m) => !isOrch(m.id));
+    const tot = rawModels.reduce((a, m) => ({
+      turns: a.turns + (Number(m.turns) || 0), inputTokens: a.inputTokens + (Number(m.inputTokens) || 0),
+      cachedTokens: a.cachedTokens + (Number(m.cachedTokens) || 0), outputTokens: a.outputTokens + (Number(m.outputTokens) || 0),
+      totalTokens: a.totalTokens + (Number(m.totalTokens) || 0), costUsd: a.costUsd + (Number(m.costUsd) || 0),
+    }), { turns: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, totalTokens: 0, costUsd: 0 });
+    if (hasOrch && nonOrch.length > 0) {
+      nonOrch.sort((a, b) => (Number(b.costUsd) - Number(a.costUsd)) || (Number(b.totalTokens) - Number(a.totalTokens)));
+      const ex = nonOrch[0];
+      models.unshift(fin({
+        key: `combo:orch+${ex.id}`, label: `Orch + ${shortName(ex.label || ex.id)}`, kind: 'combo',
+        groupKind: is3p(ex.id) ? '3p' : 'gemini', sessions: 1, ...tot,
+      }));
+    }
+    const stratKey = hasOrch ? 'orchestrator' : rawModels.length >= 2 ? 'multi' : 'single';
+    periodData = {
+      windowKind: '5h',
+      models,
+      strategies: rawModels.length > 0 ? [fin({ key: stratKey, label: stratKey, kind: 'strategy', groupKind: 'gemini', sessions: 1, ...tot })] : [],
+      deltaSummary: { totalSamples: 0, pureSamples: 0, windowKind: '5h' },
+    };
+  }
+
+  if (!periodData) return [];
+
+  const view = state.cmpView === 'strategies' ? 'strategies' : 'models';
+  const metric = state.cmpMetric === 'billed' ? 'billed' : 'tok';
+  const rows = view === 'strategies' ? (periodData.strategies || []) : (periodData.models || []);
+  const winKind = periodData.windowKind || (activeRange === 'session' || activeRange === 'today' ? '5h' : 'weekly');
+  const winLabel = isPayg ? 'API' : (winKind === '5h' ? '5h' : t('qhWin7d'));
+  const tab = (activeVal, id, label) =>
+    activeVal === id
+      ? (S.enabled ? S.inverse(` ${label} `) : `[${label}]`)
+      : S.gray(` ${label} `);
+
+  const lines = [];
+  const hdrLeft = `  ${S.bold(t('cmpTitle'))} ${S.gray(`(${winLabel})`)}`;
+  const hdrRight = `${S.gray('[x]')} ${tab(view, 'models', t('cmpModels'))}${tab(view, 'strategies', t('cmpModes'))} ${S.gray('[z]')} ${tab(metric, 'tok', isPayg ? t('cmpRawPayg') : t('cmpRaw'))}${tab(metric, 'billed', isPayg ? t('cmpBilledPayg') : t('cmpBilled'))}`;
+  lines.push('', rowSplit(hdrLeft, hdrRight, width));
+
+  if (rows.length === 0) {
+    lines.push(`    ${S.gray(t('cmpEmpty'))}`);
+    return lines;
+  }
+
+  const planUsdPer1Pct = plan ? ((winKind === '5h' ? plan.fiveHourUsd : plan.weeklyUsd) / 100) : null;
+  const stratLabel = (k) => (k === 'orchestrator' ? t('cmpOrch') : k === 'multi' ? t('cmpMulti') : t('cmpSingle'));
+
+  const enriched = rows.slice(0, 8).map((r) => {
+    let rateVal = null;
+    let isExact = false;
+    let quotaPct = r.estQuotaPct;
+    if (isPayg) {
+      if (r.costUsd > 0) rateVal = Math.round((metric === 'billed' ? r.billedTokens : r.totalTokens) / r.costUsd);
+    } else {
+      const exVal = metric === 'billed' ? r.exactBilledPerPct : r.exactTokensPerPct;
+      const esVal = metric === 'billed' ? r.estBilledPerPct : r.estTokensPerPct;
+      if (exVal != null && exVal > 0) { rateVal = exVal; isExact = true; }
+      else if (esVal != null && esVal > 0) { rateVal = esVal; }
+      else if (planUsdPer1Pct && planUsdPer1Pct > 0 && r.costUsd > 0) {
+        const pct = r.costUsd / planUsdPer1Pct;
+        quotaPct = Number(pct.toFixed(2));
+        rateVal = pct > 0 ? Math.round((metric === 'billed' ? r.billedTokens : r.totalTokens) / pct) : null;
+      }
+    }
+    return { ...r, _rateVal: rateVal, _isExact: isExact, _quotaPct: quotaPct };
+  });
+
+  const maxRate = enriched.reduce((m, r) => (r._rateVal != null && r._rateVal > m ? r._rateVal : m), 0);
+  for (const r of enriched) {
+    const name = r.kind === 'strategy' ? stratLabel(r.key) : r.label;
+    const tag = r.kind === 'combo'
+      ? S.cyan(' [mix]')
+      : r._isExact
+        ? S.green(` [${t('cmpExact')}]`)
+        : '';
+    const isBest = enriched.length > 1 && r._rateVal != null && r._rateVal === maxRate;
+    const rateRaw = r._rateVal != null ? `${!isPayg && !r._isExact ? '~' : ''}${fmtTok(r._rateVal)}` : '—';
+    const rateStr = isBest ? S.green(padLeft(rateRaw, 7)) : padLeft(rateRaw, 7);
+    const cacheStr = padLeft(`${r.cacheHitRatio.toFixed(0)}%`, 4);
+    const turnStr = padLeft(fmtUsd(r.costPerTurn), 6);
+    const tailStr = isPayg
+      ? padLeft(`${r.turns}t`, 5)
+      : padLeft(r._quotaPct != null ? `${r._quotaPct >= 10 ? r._quotaPct.toFixed(0) : r._quotaPct.toFixed(1)}%` : '—', 5);
+    const left = `    ${truncateVisible(name, Math.max(14, width - 38))}${tag}`;
+    const right = `${rateStr}  ${S.gray(cacheStr)}  ${S.gray(turnStr)}  ${tailStr}`;
+    lines.push(rowSplit(left, right, width));
+  }
+
+  return lines;
+}
+
 function renderQuotaHistoryBlock(snap, width, S, state, t) {
   const qh = snap?.quotaHistory;
   if (!qh) return [];
@@ -774,6 +933,7 @@ function renderDrillDownSections(snap, width, S, state, t) {
           );
         }
       }
+      lines.push(...renderEfficiencyCompareBlock(snap, activeRange, isPayg, plan, width, S, state, t));
       if (!isPayg) {
         lines.push(...renderQuotaHistoryBlock(snap, width, S, state, t));
       }
@@ -974,6 +1134,8 @@ export function renderFullLines(snap, options = {}) {
     customWeeklyUsd: Number(options.customWeeklyUsd) || 100,
     qhGroup: options.qhGroup === '3p' ? '3p' : 'gemini',
     qhWindow: options.qhWindow === '5h' ? '5h' : 'weekly',
+    cmpView: options.cmpView === 'strategies' ? 'strategies' : 'models',
+    cmpMetric: options.cmpMetric === 'billed' ? 'billed' : 'tok',
     lang: options.lang === 'tr' ? 'tr' : 'en',
     expandInline: Boolean(options.expandInline),
     showHistory: Boolean(options.showHistory),
