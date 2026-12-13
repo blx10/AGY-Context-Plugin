@@ -1,29 +1,32 @@
 # AGY Context Plugin (GUI & TUI)
 
-See how much of your Antigravity context window, prompt cache, API-equivalent cost, and live account quota each conversation uses — in **both** the **Antigravity App (GUI)** and **Antigravity CLI (TUI)**, with zero extra AI calls.
+Inspect your live Antigravity context window, prompt cache efficiency, real-time account quota, quota burn-rate ETA, API-equivalent cost, and token efficiency across **both** the **Antigravity App (GUI)** and **Antigravity CLI (TUI)** — 100% locally with zero extra LLM calls.
 
-<img src="gui/context/assets/preview.jpg" alt="Context panel preview" width="360">
+<img src="gui/context/assets/preview.jpg" alt="AGY Context Panel (GUI)" width="380">
 
 ## Repository Layout
 
 ```text
 ├── gui/context/        # Antigravity App (GUI) plugin — native Aux Pane sidecar + /context skill
-└── tui/context-tui/    # Antigravity CLI (TUI) plugin — interactive terminal dashboard, /context-tui skill & statusLine
+└── tui/context-tui/    # Antigravity CLI (TUI) plugin — interactive terminal dashboard, --pane split, /context-tui & 2-line statusLine
 ```
 
-Both plugins are self-contained, zero-dependency Node.js bundles and share the same local SQLite history database (`usage_history.sqlite`).
+Both plugins are self-contained, zero-dependency Node.js bundles sharing the same local SQLite database (`usage_history.sqlite`).
 
-## Feature Parity (GUI & TUI)
+## Features (GUI & TUI Parity)
 
-- **Live context usage**: Switch between a stacked usage bar and a 10×10 proportional grid to see how messages, agent responses (replies + reasoning), tool calls (outputs + args), MCP tools, rules, and skills fill your window.
-- **Live account quota**: Pulls real-time `5h` and `Weekly` remaining quota per model group directly from `agy usage --json`.
-- **Cache hit & efficiency**: Tracks last-turn and session cache hit %, remaining headroom + estimated turns left, `0–100` efficiency score, and estimated USD saved via prompt caching.
-- **Usage & cost history**: Check API-equivalent USD cost for **This conv**, **30 days**, or **All time**, broken down by model (stored locally in SQLite).
-- **Caveman savings**: Automatically estimates gross & net token/USD savings when Caveman mode is active.
-- **Helpful tips & history**: Actionable guidance when context or overhead spikes, with persistent per-conversation history.
-- **Full drill-downs**: Inspect Agent & model usage, Total cost, Caveman savings, Tool calls, MCP tools, Rules & memory, Skills, Agents & subagents, Artifacts, and Context growth sparkline.
-- **Automatic GitHub updates**: Checks `blx10/AGY-Context-Plugin` on GitHub on every load and automatically downloads & installs newer versions in place (set `AGY_CONTEXT_NO_AUTO_UPDATE=1` or `--no-auto-update` to disable).
-- **100% local telemetry**: Reads local Antigravity transcripts and databases on your machine — no conversation data is ever sent anywhere (only `plugin.json` / release tarball is fetched from GitHub for updates).
+- **Live account quota & burn-rate ETA**: Pulls real-time `5h` and `Weekly` remaining quota per model group (Gemini & Claude/GPT) directly from `agy usage --json`, with compact reset countdowns and live burn-rate ETA (`~26m`).
+- **Context window gauge & dual views**: Switch between a stacked usage bar and a 10×10 proportional cell grid to see how messages, agent responses (replies + thinking), tool calls (outputs + args), MCP tools, system prompt, rules, and skills fill your compaction limit (`256k`, `512k`, `1M`).
+- **Session KPIs & actionable guidance**: Tracks last-turn & session cache hit %, session quota/USD cost, `0–100` efficiency score, remaining headroom, and clickable real-time guidance advisories with persistent per-conversation history.
+- **Tabbed GUI workbench**: Organized into **Breakdown**, **Cost**, **Tools**, and **Inspections** tabs for fast scanning without clutter.
+- **Usage, cost & PAYG tracking**: Inspect usage across **Conv**, **Today**, **7 days**, **30 days**, or **All time**; toggle between **Quota %** and **API-equivalent USD**; track **Quota plan** and **Pay-As-You-Go (PAYG)** API usage separately; view per-model breakdowns and top conversations.
+- **Quota efficiency & calibration**: Tracks weekly and 5h `Tokens / 1%` and estimated `100%` quota budget per cycle in SQLite, comparing live cycles against your historical baseline.
+- **Multi-account & subagent attribution**: Filter SQLite stats by account (or `All`) and automatically include swarm, teamwork, and nested subagent usage in conversation totals.
+- **Caveman savings**: Estimates gross & net token and cost/quota savings when Caveman mode is active.
+- **Customization & i18n (GUI)**: Settings popover with **EN / TR** language switcher, `A− / A+` font-size scaling, custom plan budget calibration, and plugin version badge.
+- **Full drill-downs**: Agent & model usage, Caveman savings, heaviest Tool calls, MCP tools (active & deferred), Rules & memory, Skills, Agents & subagents, Artifacts, and Context growth sparkline.
+- **Automatic GitHub updates**: Checks `blx10/AGY-Context-Plugin` on load and installs newer versions automatically in place (disable with `AGY_CONTEXT_NO_AUTO_UPDATE=1` or `--no-auto-update`).
+- **100% local telemetry**: Reads local Antigravity transcripts and SQLite databases on your machine — no conversation data is ever sent anywhere.
 
 ## Install
 
@@ -43,12 +46,13 @@ Both plugins are self-contained, zero-dependency Node.js bundles and share the s
    ```
    Or copy `tui/context-tui` to `~/.gemini/config/plugins/context-tui`.
 2. Use inside `agy` CLI chat via `/context-tui`.
-3. Run the live interactive terminal dashboard (e.g. in a split pane / tmux):
+3. Run the live interactive terminal dashboard (or open in a right-side split pane):
    ```bash
    node ~/.gemini/config/plugins/context-tui/bin/context-tui.mjs
+   node ~/.gemini/config/plugins/context-tui/bin/context-tui.mjs --pane
    ```
-   Interactive keys: `v` Bar/Grid · `p` Conv/30d/All · `e` Expand sub-rows · `h` Guidance history · `1-9,0` / `a` Drill-downs · `c` Switch conversation · `r` Refresh · `q` Quit.
-4. *(Optional)* Add live context metrics to the `agy` CLI status bar in `~/.gemini/antigravity-cli/settings.json`:
+   Interactive keys: `v` Bar/Grid · `p` Conv/30d/All · `e` Expand sub-rows · `h` Guidance history · `1-9,0` / `a` Drill-downs · `c` Switch conversation · `r` Refresh · `u` Update · `q` Quit.
+4. *(Optional)* Add the live 2-line context bar to the `agy` CLI status bar in `~/.gemini/antigravity-cli/settings.json`:
    ```json
    {
      "statusLine": {

@@ -1,4 +1,4 @@
-AGY Context Plugin (v1.4.0) - GUI & TUI Kurulum
+AGY Context Plugin (v1.8.0) - GUI & TUI Kurulum
 
 Gereksinim: Node.js kurulu olmalidir (node -v).
 Not: Her iki eklenti de her yuklenisinde GitHub'dan yeni versiyon kontrolu yapar ve otomatik guncellenir (devre disi birakmak icin AGY_CONTEXT_NO_AUTO_UPDATE=1).
@@ -8,18 +8,19 @@ Not: Her iki eklenti de her yuklenisinde GitHub'dan yeni versiyon kontrolu yapar
    - macOS / Linux: ~/.gemini/config/plugins/context
    - Windows:       %USERPROFILE%\.gemini\config\plugins\context
 2. Antigravity'yi yeniden baslatin.
-3. Sohbette /context yazarak yan paneli acin.
+3. Sohbette /context yazarak yan paneli acin (Ayarlar dislisinden EN/TR dil ve yazi boyutu ayarlanabilir).
 
 --- 2. TUI Plugini (Antigravity CLI - agy) ---
 1. Komutla kurun:
    agy plugin install ./tui/context-tui
    (veya tui/context-tui klasorunu ~/.gemini/config/plugins/context-tui altina kopyalayin)
 2. agy sohbetinde /context-tui yazarak anlik raporu gorun.
-3. Canli tam ekran terminal paneli icin:
+3. Canli tam ekran terminal paneli (veya sag bolmeli panel) icin:
    node ~/.gemini/config/plugins/context-tui/bin/context-tui.mjs
+   node ~/.gemini/config/plugins/context-tui/bin/context-tui.mjs --pane
    Kisa yollar: [v] Bar/Grid, [p] Donem, [e] Alt satirlar, [h] Gecmis,
-                [1-9,0/a] Detaylar, [c] Sohbet degistir, [r] Yenile, [q] Cikis
-4. (Opsiyonel) agy alt durum cubuguna eklemek icin ~/.gemini/antigravity-cli/settings.json:
+                [1-9,0/a] Detaylar, [c] Sohbet degistir, [r] Yenile, [u] Guncelle, [q] Cikis
+4. (Opsiyonel) agy alt durum cubuguna 2 satirlik canli ozet eklemek icin ~/.gemini/antigravity-cli/settings.json:
    {
      "statusLine": {
        "command": "node ~/.gemini/config/plugins/context-tui/bin/context-tui.mjs --statusline",
