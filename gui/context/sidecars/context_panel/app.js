@@ -37,28 +37,170 @@
   const savedCustomWeekly = Number(localStorage.getItem('context_panel_custom_weekly')) || 100;
   const savedQhGroup = localStorage.getItem('context_panel_qh_group');
   const savedQhWindow = localStorage.getItem('context_panel_qh_window');
+  const savedLang = localStorage.getItem('context_panel_lang');
   const rawSavedFontScale = Number(localStorage.getItem('context_panel_font_scale'));
-  const MAX_FONT_SCALE = 32;
+  const MAX_FONT_SCALE = 4;
   const initialFontScale =
     Number.isFinite(rawSavedFontScale) && rawSavedFontScale >= 1
       ? Math.min(MAX_FONT_SCALE, rawSavedFontScale)
       : 1;
 
+  const I18N = {
+    tr: {
+      tabBreakdown: 'Dağılım',
+      tabCost: 'Maliyet',
+      tabTools: 'Araçlar',
+      tabInspections: 'Detaylar',
+      allAccounts: 'Tüm hesaplar',
+      allShort: 'Tümü',
+      acctFilter: 'Hesap filtresi',
+      noAccounts: 'Henüz kayıtlı hesap yok',
+      settings: 'Ayarlar',
+      unit: 'Birim',
+      lang: 'Dil',
+      font: 'Punto',
+      plan: 'Plan',
+      refresh: 'Yenile',
+      quota: 'Kota',
+      payg: 'PAYG',
+      periodSession: 'Bu konuşma',
+      periodSessionShort: 'Konuşma',
+      periodToday: 'Bugün',
+      periodTodayShort: 'Bugün',
+      period7d: 'Son 7 gün',
+      period7dShort: '7g',
+      period30d: 'Son 30 gün',
+      period30dShort: '30g',
+      periodAll: 'Tüm zamanlar',
+      periodAllShort: 'Tümü',
+      noCostData: 'Henüz maliyet verisi yok.',
+      noPaygPeriod: 'Bu dönem için PAYG API kullanımı yok.',
+      noQuotaPeriod: 'Bu dönem için kotalı plan kullanımı yok.',
+      topConvs: 'En maliyetli konuşmalar',
+      volume: 'Hacim',
+      turns: 'tur',
+      turn: 'tur',
+      apiEquiv: 'API karşılığı',
+      quotaEquiv: 'Kota karşılığı',
+      kpiCache: 'Önbellek',
+      kpiSession: 'Oturum',
+      kpiEfficiency: 'Verim',
+      kpiHeadroom: 'Boş alan',
+      qhTitle: 'Kota Verimi',
+      qhWeekly: 'Haftalık',
+      qh5h: '5 saatlik',
+      qhWin7d: '7g',
+      qhEmpty: 'Henüz kayıtlı döngü yok. Canlı kota geldikçe kaydedilir.',
+      qhGathering: 'Referans toplanıyor',
+      qhDown: 'Azaldı',
+      qhUp: 'Arttı',
+      qhSame: 'Aynı',
+      qhLow: 'düşük (<5%)',
+      qhCurrCycle: 'Bu döngü (Tok / 1%)',
+      qhEstFull: 'Tahmini %100 Bütçe',
+      qhAvg: 'Ort',
+      qhSampleAbbr: 'ö.',
+      qhColCycle: 'Döngü',
+      qhColQuota: 'Kota',
+      qhColTok: 'Tok',
+      qhColRate: 'Tok/1%',
+      qhColFull: '100%$',
+      qhColDelta: 'Fark',
+      qhActive: 'aktif',
+      qhFoot: '±%5 stabil · <%5 ortalamaya katılmaz',
+      burnEtaPrefix: '⚡ ~',
+      burnEtaTip: 'Mevcut hızla kota tükenme tahmini',
+      expandAll: 'Tümünü aç',
+      collapseAll: 'Tümünü kapat',
+      allDrilldowns: 'Tüm detaylar',
+    },
+    en: {
+      tabBreakdown: 'Breakdown',
+      tabCost: 'Cost',
+      tabTools: 'Tools',
+      tabInspections: 'Inspections',
+      allAccounts: 'All accounts',
+      allShort: 'All',
+      acctFilter: 'Account filter',
+      noAccounts: 'No accounts recorded yet',
+      settings: 'Settings',
+      unit: 'Unit',
+      lang: 'Lang',
+      font: 'Font',
+      plan: 'Plan',
+      refresh: 'Refresh',
+      quota: 'Quota',
+      payg: 'PAYG',
+      periodSession: 'This conv',
+      periodSessionShort: 'Conv',
+      periodToday: 'Today',
+      periodTodayShort: 'Today',
+      period7d: 'Last 7 days',
+      period7dShort: '7d',
+      period30d: 'Last 30 days',
+      period30dShort: '30d',
+      periodAll: 'All time',
+      periodAllShort: 'All',
+      noCostData: 'No cost data recorded yet.',
+      noPaygPeriod: 'No Pay-as-you-go API usage in this period.',
+      noQuotaPeriod: 'No quota plan usage in this period.',
+      topConvs: 'Top conversations',
+      volume: 'Volume',
+      turns: 'turns',
+      turn: 'turn',
+      apiEquiv: 'API-equivalent',
+      quotaEquiv: 'Quota equiv.',
+      kpiCache: 'Cache hit',
+      kpiSession: 'Session',
+      kpiEfficiency: 'Efficiency',
+      kpiHeadroom: 'Headroom',
+      qhTitle: 'Quota Efficiency',
+      qhWeekly: 'Weekly',
+      qh5h: '5-hour',
+      qhWin7d: '7d',
+      qhEmpty: 'No quota cycles recorded yet. Captured automatically from live quota.',
+      qhGathering: 'Gathering baseline',
+      qhDown: 'Down',
+      qhUp: 'Up',
+      qhSame: 'Flat',
+      qhLow: 'low (<5%)',
+      qhCurrCycle: 'Current (Tok / 1%)',
+      qhEstFull: 'Est. 100% Budget',
+      qhAvg: 'Avg',
+      qhSampleAbbr: 'cy.',
+      qhColCycle: 'Cycle',
+      qhColQuota: 'Quota',
+      qhColTok: 'Tok',
+      qhColRate: 'Tok/1%',
+      qhColFull: '100%$',
+      qhColDelta: 'Δ',
+      qhActive: 'live',
+      qhFoot: '±5% stable · <5% excluded from baseline',
+      burnEtaPrefix: '⚡ ~',
+      burnEtaTip: 'Estimated depletion at current pace',
+      expandAll: 'Expand all',
+      collapseAll: 'Collapse all',
+      allDrilldowns: 'All drill-downs',
+    },
+  };
+
   const state = {
     etag: '',
     snap: null,
     workspaces: [],
+    lang: savedLang === 'en' ? 'en' : 'tr',
     fontScale: initialFontScale,
     viewMode: localStorage.getItem('context_panel_view') === 'grid' ? 'grid' : 'bar',
     mainTab: ['breakdown', 'cost', 'tools', 'inspections'].includes(savedMainTab) ? savedMainTab : 'breakdown',
-    costRange: ['session', '30d', 'all'].includes(savedCostRange) ? savedCostRange : 'session',
+    costRange: ['session', 'today', '7d', '30d', 'all'].includes(savedCostRange) ? savedCostRange : 'session',
     costUnit: savedCostUnit === 'quota' ? 'quota' : 'usd',
     costBilling: ['auto', 'quota', 'payg'].includes(savedCostBilling) ? savedCostBilling : 'auto',
     quotaHistGroup: savedQhGroup === '3p' ? '3p' : 'gemini',
     quotaHistWindow: savedQhWindow === '5h' ? '5h' : 'weekly',
     planMode: ['auto', 'free', 'pro', 'ultra', 'custom'].includes(savedPlanMode) ? savedPlanMode : 'auto',
     customWeeklyUsd: Math.max(5, savedCustomWeekly),
-    planPickerOpen: false,
+    settingsOpen: false,
+    periodPickerOpen: false,
     accountFilter: savedAccountFilter || 'all',
     accountPickerOpen: false,
     lastConvId: '',
@@ -73,18 +215,47 @@
     updateRestarting: false,
   };
 
+  function t(key) {
+    return (I18N[state.lang] && I18N[state.lang][key]) || I18N.en[key] || key;
+  }
+
+  function applyStaticI18n() {
+    const map = {
+      breakdown: t('tabBreakdown'),
+      cost: t('tabCost'),
+      tools: t('tabTools'),
+      inspections: t('tabInspections'),
+    };
+    document.querySelectorAll('[data-main-tab]').forEach((btn) => {
+      const k = btn.dataset.mainTab;
+      if (map[k]) btn.textContent = map[k];
+    });
+    const drillLabel = document.querySelector('#pane-inspections .acc-toolbar > span');
+    if (drillLabel) drillLabel.textContent = t('allDrilldowns');
+    const toggleAll = $('toggle-all-acc');
+    if (toggleAll) {
+      const expanded = toggleAll.getAttribute('aria-expanded') === 'true';
+      toggleAll.textContent = expanded ? t('collapseAll') : t('expandAll');
+    }
+  }
+
   function applyFontScale(nextScale, persist = true) {
     const raw = Number.isFinite(nextScale) && nextScale >= 1
       ? Math.min(MAX_FONT_SCALE, nextScale)
       : 1;
-    const scale = Math.round(raw * 1000) / 1000;
+    const scale = Math.round(raw * 100) / 100;
     state.fontScale = scale;
     document.documentElement.style.setProperty('--font-scale', String(scale));
     document.documentElement.style.fontSize = `${16 * scale}px`;
     const upBtn = $('font-scale-up-btn');
     if (upBtn) upBtn.disabled = scale >= MAX_FONT_SCALE;
+    const downBtn = $('font-scale-down-btn');
+    if (downBtn) downBtn.disabled = scale <= 1;
     const resetBtn = $('font-scale-reset-btn');
-    if (resetBtn) resetBtn.disabled = scale <= 1;
+    if (resetBtn) {
+      resetBtn.disabled = scale <= 1;
+      resetBtn.textContent = `${scale.toFixed(scale % 1 === 0 ? 0 : 2)}×`;
+    }
     if (persist) {
       try {
         localStorage.setItem('context_panel_font_scale', String(scale));
@@ -93,6 +264,7 @@
   }
 
   applyFontScale(state.fontScale, false);
+  applyStaticI18n();
 
   function getActivePlan(snap) {
     const cal = snap?.quotaCalibration || {
@@ -571,6 +743,36 @@
     }
   }
 
+  function computeBurnEta(bucket, windowKind) {
+    if (!bucket || !bucket.resetTime) return null;
+    const remPct = Number(bucket.remainingPct);
+    if (!Number.isFinite(remPct) || remPct <= 0 || remPct >= 97) return null;
+    const usedPct = 100 - remPct;
+    const resetMs = Date.parse(bucket.resetTime);
+    if (!Number.isFinite(resetMs)) return null;
+    const windowMs = windowKind === 'weekly' ? 7 * 86400 * 1000 : 5 * 3600 * 1000;
+    const remMs = resetMs - Date.now();
+    if (remMs <= 0 || remMs >= windowMs) return null;
+    const elapsedMs = windowMs - remMs;
+    if (elapsedMs < 5 * 60 * 1000) return null;
+    const etaMs = (remPct / usedPct) * elapsedMs;
+    if (!Number.isFinite(etaMs) || etaMs <= 0) return null;
+    const willDeplete = etaMs < remMs;
+    const totalMin = Math.max(1, Math.round(etaMs / 60000));
+    let label;
+    if (totalMin < 60) label = `${totalMin}${state.lang === 'tr' ? 'dk' : 'm'}`;
+    else if (totalMin < 24 * 60) {
+      const h = Math.floor(totalMin / 60);
+      const m = totalMin % 60;
+      label = m > 0 ? `${h}${state.lang === 'tr' ? 's' : 'h'}${m}` : `${h}${state.lang === 'tr' ? 's' : 'h'}`;
+    } else {
+      const d = Math.floor(totalMin / 1440);
+      const h = Math.floor((totalMin % 1440) / 60);
+      label = h > 0 ? `${d}${state.lang === 'tr' ? 'g' : 'd'}${h}${state.lang === 'tr' ? 's' : 'h'}` : `${d}${state.lang === 'tr' ? 'g' : 'd'}`;
+    }
+    return { willDeplete, label, etaMs };
+  }
+
   function renderLiveQuota(snap) {
     const strip = $('live-quota-strip');
     if (!strip) return;
@@ -597,9 +799,17 @@
 
       const r5 = b5h ? fmtResetCountdown(b5h.resetTime) : '—';
       const rW = bW ? fmtResetCountdown(bW.resetTime) : '—';
+      const eta5 = computeBurnEta(b5h, '5h');
+      const etaW = computeBurnEta(bW, 'weekly');
+      const burnWarn = eta5?.willDeplete
+        ? `<span class="qb-eta tone-warn" title="${esc(t('burnEtaTip'))} (5h)">${t('burnEtaPrefix')}${esc(eta5.label)}</span>`
+        : etaW?.willDeplete
+          ? `<span class="qb-eta tone-warn" title="${esc(t('burnEtaTip'))} (${t('qhWin7d')})">${t('burnEtaPrefix')}${esc(etaW.label)}</span>`
+          : '';
+
       const tipParts = [];
-      if (b5h) tipParts.push(`5h: ${b5h.description || `${p5.toFixed(0)}% left`}${b5h.resetTime ? ` (${fmtResetShort(b5h.resetTime)})` : ''}`);
-      if (bW) tipParts.push(`Weekly: ${bW.description || `${pW.toFixed(0)}% left`}${bW.resetTime ? ` (${fmtResetShort(bW.resetTime)})` : ''}`);
+      if (b5h) tipParts.push(`5h: ${b5h.description || `${p5.toFixed(0)}%`}${b5h.resetTime ? ` (${fmtResetShort(b5h.resetTime)})` : ''}${eta5 ? ` · ETA ~${eta5.label}` : ''}`);
+      if (bW) tipParts.push(`${t('qhWin7d')}: ${bW.description || `${pW.toFixed(0)}%`}${bW.resetTime ? ` (${fmtResetShort(bW.resetTime)})` : ''}${etaW ? ` · ETA ~${etaW.label}` : ''}`);
 
       return `
         <div class="qb-cell" title="${esc(tipParts.join(' | ') || g.description || g.name)}">
@@ -607,42 +817,29 @@
             <span class="qb-name">${esc(shortName)}</span>
             <span class="qb-nums mono">
               ${p5 !== null ? `<span>5h <strong class="tone-${t5}">${p5.toFixed(0)}%</strong></span>` : ''}
-              ${pW !== null ? `<span>wk <strong class="tone-${tW}">${pW.toFixed(0)}%</strong></span>` : ''}
+              ${pW !== null ? `<span>${t('qhWin7d')} <strong class="tone-${tW}">${pW.toFixed(0)}%</strong></span>` : ''}
             </span>
           </div>
           <div class="qb-bars">
             <div class="qb-track"><div class="qb-fill tone-${t5}" style="width:${p5 ?? 0}%"></div></div>
             <div class="qb-track"><div class="qb-fill tone-${tW}" style="width:${pW ?? 0}%"></div></div>
           </div>
-          <div class="qb-row-2 mono">↻ 5h ${esc(r5)} · wk ${esc(rW)}</div>
+          <div class="qb-row-2 mono">
+            <span>↻ 5h ${esc(r5)} · ${t('qhWin7d')} ${esc(rW)}</span>
+            ${burnWarn}
+          </div>
         </div>
       `;
     }).join('');
-
-    const pickerHtml = state.planPickerOpen
-      ? `
-        <div class="plan-picker" role="group" aria-label="Select quota plan">
-          <button type="button" class="plan-opt${state.planMode === 'auto' ? ' on' : ''}" data-set-plan="auto">Auto</button>
-          <button type="button" class="plan-opt${state.planMode === 'free' ? ' on' : ''}" data-set-plan="free">Free</button>
-          <button type="button" class="plan-opt${state.planMode === 'pro' ? ' on' : ''}" data-set-plan="pro">Pro</button>
-          <button type="button" class="plan-opt${state.planMode === 'ultra' ? ' on' : ''}" data-set-plan="ultra">Ultra</button>
-          <span class="plan-custom-wrap">
-            <input type="number" id="custom-weekly-input" class="plan-custom-input mono" min="5" max="5000" step="5" value="${Math.round(state.customWeeklyUsd)}" aria-label="Custom weekly USD budget">
-            <button type="button" class="plan-opt${state.planMode === 'custom' ? ' on' : ''}" data-apply-custom-plan>$/wk</button>
-          </span>
-          <div class="plan-picker-note mono">${esc(plan.note)}</div>
-        </div>
-      `
-      : '';
 
     const isPaygActive = snap?.billing?.latestMode === 'payg';
     const paygTotal30d = Number(snap?.totalCost?.payg?.last30Days?.totalCostUsd) || 0;
     const paygSessionUsd = Number(snap?.billing?.paygCostUsd) || 0;
     const paygBannerHtml = isPaygActive && !cardsHtml
       ? `
-        <div class="payg-banner" title="Pay-as-you-go API kullanımı kotalı plan istatistiklerinden ayrı tutulur">
-          <span class="payg-pill">API · Pay-as-you-go</span>
-          <span class="payg-meta mono">Conv ${esc(fmtUsd(paygSessionUsd))} · 30d ${esc(fmtUsd(paygTotal30d))}</span>
+        <div class="payg-banner" title="Pay-as-you-go API">
+          <span class="payg-pill">API · PAYG</span>
+          <span class="payg-meta mono">${t('periodSessionShort')} ${esc(fmtUsd(paygSessionUsd))} · 30d ${esc(fmtUsd(paygTotal30d))}</span>
         </div>
       `
       : '';
@@ -654,53 +851,97 @@
       ? accounts.find((a) => a.id === selectedAcct) || (snap?.activeAccount?.id === selectedAcct ? snap.activeAccount : null)
       : null;
     const acctBtnLabel = selectedAcct === 'all'
-      ? 'Tümü'
+      ? t('allShort')
       : (selectedAcctObj?.shortLabel || (selectedAcct.includes('@') ? selectedAcct.split('@')[0] : selectedAcct));
     const acctBtnTitle = selectedAcct === 'all'
-      ? 'Hesap filtresi: Tüm hesaplar'
-      : `Hesap filtresi: ${selectedAcctObj?.label || selectedAcct}`;
+      ? `${t('acctFilter')}: ${t('allAccounts')}`
+      : `${t('acctFilter')}: ${selectedAcctObj?.label || selectedAcct}`;
 
     const accountPickerHtml = state.accountPickerOpen
       ? `
-        <div class="plan-picker acct-picker" role="group" aria-label="Hesap seçimi">
-          <button type="button" class="plan-opt${selectedAcct === 'all' ? ' on' : ''}" data-set-account="all">Tüm hesaplar</button>
+        <div class="plan-picker acct-picker" role="group" aria-label="${esc(t('acctFilter'))}">
+          <button type="button" class="plan-opt${selectedAcct === 'all' ? ' on' : ''}" data-set-account="all">${esc(t('allAccounts'))}</button>
           ${accounts.map((a) => {
             const isCur = a.id === activeAcctId;
-            const tip = `${a.label}${a.sessionCount > 0 ? ` · ${a.sessionCount}s · ${fmtUsd(a.totalCostUsd)}` : ''}${isCur ? ' (aktif)' : ''}`;
+            const tip = `${a.label}${a.sessionCount > 0 ? ` · ${a.sessionCount}s · ${fmtUsd(a.totalCostUsd)}` : ''}${isCur ? ` (${t('qhActive')})` : ''}`;
             return `<button type="button" class="plan-opt acct-opt${selectedAcct === a.id ? ' on' : ''}" data-set-account="${esc(a.id)}" title="${esc(tip)}">${isCur ? '<span class="acct-dot" aria-hidden="true"></span>' : ''}${esc(a.shortLabel || a.label)}</button>`;
           }).join('')}
-          ${accounts.length === 0 ? '<span class="plan-picker-note mono">Henüz kayıtlı hesap yok</span>' : ''}
+          ${accounts.length === 0 ? `<span class="plan-picker-note mono">${esc(t('noAccounts'))}</span>` : ''}
         </div>
       `
       : '';
 
     const fontUpDisabled = state.fontScale >= MAX_FONT_SCALE ? ' disabled' : '';
+    const fontDownDisabled = state.fontScale <= 1 ? ' disabled' : '';
     const fontResetDisabled = state.fontScale <= 1 ? ' disabled' : '';
+    const fontScaleText = `${state.fontScale.toFixed(state.fontScale % 1 === 0 ? 0 : 2)}×`;
     const pluginVersion = String(snap?.pluginVersion || state.updateState?.currentVersion || '').trim();
+    const isQuotaUnit = state.costUnit === 'quota';
+
+    const settingsHtml = state.settingsOpen
+      ? `
+        <div class="settings-panel" role="region" aria-label="${esc(t('settings'))}">
+          <div class="sp-row">
+            <div class="sp-group">
+              <span class="sp-label">${esc(t('unit'))}</span>
+              <div class="segmented" role="group" aria-label="${esc(t('unit'))}">
+                <button type="button" class="seg-btn${!isQuotaUnit ? ' on' : ''}" data-cost-unit="usd">$</button>
+                <button type="button" class="seg-btn${isQuotaUnit ? ' on' : ''}" data-cost-unit="quota">%</button>
+              </div>
+            </div>
+            <div class="sp-group">
+              <span class="sp-label">${esc(t('lang'))}</span>
+              <div class="segmented" role="group" aria-label="${esc(t('lang'))}">
+                <button type="button" class="seg-btn${state.lang === 'tr' ? ' on' : ''}" data-set-lang="tr">TR</button>
+                <button type="button" class="seg-btn${state.lang === 'en' ? ' on' : ''}" data-set-lang="en">EN</button>
+              </div>
+            </div>
+            <div class="sp-group">
+              <span class="sp-label">${esc(t('font'))}</span>
+              <div class="segmented" role="group" aria-label="${esc(t('font'))}">
+                <button type="button" id="font-scale-down-btn" class="seg-btn" title="A-"${fontDownDisabled}>A-</button>
+                <button type="button" id="font-scale-reset-btn" class="seg-btn mono" title="1×"${fontResetDisabled}>${esc(fontScaleText)}</button>
+                <button type="button" id="font-scale-up-btn" class="seg-btn" title="A+"${fontUpDisabled}>A+</button>
+              </div>
+            </div>
+          </div>
+          <div class="sp-row sp-row-plan">
+            <span class="sp-label">${esc(t('plan'))}</span>
+            <div class="sp-plan-opts">
+              <button type="button" class="plan-opt${state.planMode === 'auto' ? ' on' : ''}" data-set-plan="auto">Auto</button>
+              <button type="button" class="plan-opt${state.planMode === 'free' ? ' on' : ''}" data-set-plan="free">Free</button>
+              <button type="button" class="plan-opt${state.planMode === 'pro' ? ' on' : ''}" data-set-plan="pro">Pro</button>
+              <button type="button" class="plan-opt${state.planMode === 'ultra' ? ' on' : ''}" data-set-plan="ultra">Ultra</button>
+              <span class="plan-custom-wrap">
+                <input type="number" id="custom-weekly-input" class="plan-custom-input mono" min="5" max="5000" step="5" value="${Math.round(state.customWeeklyUsd)}" aria-label="$/wk">
+                <button type="button" class="plan-opt${state.planMode === 'custom' ? ' on' : ''}" data-apply-custom-plan>$/w</button>
+              </span>
+            </div>
+          </div>
+          <div class="sp-foot">
+            <span class="sp-ver mono">${pluginVersion ? `v${esc(pluginVersion)}` : ''} · ${esc(plan.label)} (${esc(plan.tag)})</span>
+            <button type="button" class="plan-opt sp-refresh" data-refresh-live-quota title="${esc(t('refresh'))}">↻ ${esc(t('refresh'))}</button>
+          </div>
+        </div>
+      `
+      : '';
 
     strip.classList.remove('hidden');
     strip.innerHTML = `
       <div class="lq-top-bar">
         <div class="lq-top-left">
-          <button type="button" class="plan-btn" data-toggle-plan-picker aria-expanded="${state.planPickerOpen}" title="Click to change detected plan (${esc(plan.note)})">
-            <span>Plan: ${esc(plan.label)}</span>
-            <span class="plan-tag">(${esc(plan.tag)}) ▾</span>
-          </button>
           <button type="button" class="plan-btn acct-btn${selectedAcct !== 'all' ? ' is-filtered' : ''}" data-toggle-account-picker aria-expanded="${state.accountPickerOpen}" title="${esc(acctBtnTitle)}">
             <span class="acct-btn-label">${esc(acctBtnLabel)}</span>
             <span class="plan-tag">▾</span>
           </button>
-          ${isPaygActive && cardsHtml ? '<span class="payg-pill">API · PAYG</span>' : ''}
+          ${isPaygActive && cardsHtml ? '<span class="payg-pill">PAYG</span>' : ''}
           ${fetchedLabel ? `<span class="lq-time mono">${esc(fetchedLabel)}</span>` : ''}
         </div>
         <div class="lq-top-right">
-          ${pluginVersion ? `<span class="lq-ver mono" title="AGY Context Plugin v${esc(pluginVersion)}">v${esc(pluginVersion)}</span>` : ''}
-          <button type="button" id="font-scale-up-btn" class="lq-font-btn is-bold" title="Yazı boyutunu 1.5× büyüt" aria-label="Yazı boyutunu büyüt"${fontUpDisabled}>A</button>
-          <button type="button" id="font-scale-reset-btn" class="lq-font-btn is-normal" title="Yazı boyutunu sıfırla" aria-label="Yazı boyutunu sıfırla"${fontResetDisabled}>A</button>
-          <button type="button" class="lq-refresh-btn" data-refresh-live-quota title="Refresh live quota from agy usage">↻</button>
+          <button type="button" class="lq-settings-btn${state.settingsOpen ? ' on' : ''}" data-toggle-settings aria-expanded="${state.settingsOpen}" title="${esc(t('settings'))}" aria-label="${esc(t('settings'))}">⚙</button>
         </div>
       </div>
-      ${pickerHtml}
+      ${settingsHtml}
       ${accountPickerHtml}
       ${cardsHtml ? `<div class="quota-bar">${cardsHtml}</div>` : paygBannerHtml}
     `;
@@ -747,34 +988,40 @@
       ? `${fmtTok(billing.paygTokens || 0)} · +${fmtUsd(quotaSessionUsd)} kota`
       : `${fmtTok(billing.paygTokens || 0)} · ${billing.paygTurns || 0}t`;
 
+    const isQuotaUnit = state.costUnit === 'quota';
+    const sessPrimary = isQuotaUnit ? sess5hStr : fmtUsd(quotaSessionUsd);
+    const sessSecondary = isQuotaUnit
+      ? sessWkStr
+      : (quotaSessionUsd > 0 ? `${sess5hStr} · ${fmtQuotaPct(quotaSessionUsd, plan.weeklyUsd, t('qhWin7d'))}` : `0% 5h`);
+
     const spendTileHtml = isPaygTile
       ? `
-      <div class="mr-item" title="Pay-as-you-go API usage in this session (isolated from quota plan stats)">
-        <span class="mr-k">API (PAYG)</span>
+      <div class="mr-item" title="Pay-as-you-go API">
+        <span class="mr-k">PAYG</span>
         <span class="mr-v mono tone-accent">${esc(fmtUsd(paygSessionUsd))}</span>
         <span class="mr-s mono">${esc(paygSubStr)}</span>
       </div>`
       : `
-      <div class="mr-item" title="Estimated quota spent in this session based on ${esc(plan.label)} (${esc(plan.note)})">
-        <span class="mr-k">Session quota</span>
-        <span class="mr-v mono tone-accent">${esc(sess5hStr)}</span>
-        <span class="mr-s mono">${esc(sessWkStr)}</span>
+      <div class="mr-item" title="${esc(plan.label)} (${esc(plan.note)})">
+        <span class="mr-k">${esc(t('kpiSession'))}</span>
+        <span class="mr-v mono tone-accent">${esc(sessPrimary)}</span>
+        <span class="mr-s mono">${esc(sessSecondary)}</span>
       </div>`;
 
     kpiGrid.innerHTML = `
       <div class="mr-item" title="Last turn: ${eff.lastHit}% (${fmtTok(cache.cachedTokens || 0)} / ${fmtTok(cache.lastPromptTokens || 0)})${eff.hasSessionCache ? ` · Session: ${eff.effHit}%` : ''}">
-        <span class="mr-k">Cache hit</span>
+        <span class="mr-k">${esc(t('kpiCache'))}</span>
         <span class="mr-v mono tone-${cacheTone}">${eff.lastHit}%</span>
         <span class="mr-s mono">${esc(cacheSub)}</span>
       </div>
       ${spendTileHtml}
       <div class="mr-item" title="Weighted score from cache hit rate, remaining headroom, tool footprint, and static overhead (${fmtTok(eff.staticOverhead)})">
-        <span class="mr-k">Efficiency</span>
+        <span class="mr-k">${esc(t('kpiEfficiency'))}</span>
         <span class="mr-v mono tone-${eff.scoreTone}">${eff.score}/100</span>
         <span class="mr-s">${esc(eff.scoreLabel)}</span>
       </div>
       <div class="mr-item" title="Remaining context budget before hitting ${limitLabel}">
-        <span class="mr-k">Headroom</span>
+        <span class="mr-k">${esc(t('kpiHeadroom'))}</span>
         <span class="mr-v mono tone-${headroomTone}">${fmtTok(snap.freeTokens)}</span>
         <span class="mr-s mono">${esc(headroomSub)}</span>
       </div>
@@ -878,11 +1125,12 @@
           { label: 'Thinking / reasoning', val: cats.agentThinking || 0 },
         ].sort((a, b) => b.val - a.val);
         for (const sub of subRows) {
+          const subRelPct = sub.val > 0 ? Math.max(3, Math.round((sub.val / maxCatVal) * 100)) : 0;
           activeHtml.push(`
           <div class="cat-row sub">
             <span class="swatch" style="background:${c.color}"></span>
             <span class="cat-label-wrap"><span class="cat-label">${esc(sub.label)}</span></span>
-            <span class="cat-bar-cell"></span>
+            <span class="cat-bar-cell"><span class="cat-bar-fill" style="width:${subRelPct}%;background:${c.color};opacity:0.65"></span></span>
             <span class="cat-tok mono">${fmtTok(sub.val)}</span>
             <span class="cat-pct mono">${fmtPct(sub.val, limit)}</span>
           </div>
@@ -895,11 +1143,12 @@
           { label: 'Tool arguments', val: cats.toolCallArgs || 0 },
         ].sort((a, b) => b.val - a.val);
         for (const sub of subRows) {
+          const subRelPct = sub.val > 0 ? Math.max(3, Math.round((sub.val / maxCatVal) * 100)) : 0;
           activeHtml.push(`
           <div class="cat-row sub">
             <span class="swatch" style="background:${c.color}"></span>
             <span class="cat-label-wrap"><span class="cat-label">${esc(sub.label)}</span></span>
-            <span class="cat-bar-cell"></span>
+            <span class="cat-bar-cell"><span class="cat-bar-fill" style="width:${subRelPct}%;background:${c.color};opacity:0.65"></span></span>
             <span class="cat-tok mono">${fmtTok(sub.val)}</span>
             <span class="cat-pct mono">${fmtPct(sub.val, limit)}</span>
           </div>
@@ -1016,7 +1265,7 @@
     );
 
     if (!hasAnyQuota && !hasAnyPayg) {
-      body.innerHTML = '<div class="cost-note">No cost data recorded yet.</div>';
+      body.innerHTML = `<div class="cost-note">${esc(t('noCostData'))}</div>`;
       renderQuotaHistoryCard(snap, false);
       return false;
     }
@@ -1024,23 +1273,43 @@
     const plan = getActivePlan(snap);
     const sourceTc = isPayg ? paygTc : tc;
     const allTime = sourceTc?.allTime || sourceTc || sessionSum;
+    const todaySum = sourceTc?.today || null;
+    const last7 = sourceTc?.last7Days || null;
     const last30 = sourceTc?.last30Days || null;
     const activeRange =
-      state.costRange === 'all' ? 'all' : state.costRange === '30d' && last30 ? '30d' : 'session';
-    const active = activeRange === 'all' ? allTime : activeRange === '30d' ? last30 : sessionSum;
+      state.costRange === 'all'
+        ? 'all'
+        : state.costRange === '30d' && last30
+          ? '30d'
+          : state.costRange === '7d' && last7
+            ? '7d'
+            : state.costRange === 'today' && todaySum
+              ? 'today'
+              : 'session';
+    const active =
+      activeRange === 'all'
+        ? allTime
+        : activeRange === '30d'
+          ? last30
+          : activeRange === '7d'
+            ? last7
+            : activeRange === 'today'
+              ? todaySum
+              : sessionSum;
     const isQuota = !isPayg && state.costUnit === 'quota';
+    const wkUnit = t('qhWin7d');
 
     const fmtCostOrQuota = (usd) => {
       if (!isQuota) return fmtUsd(usd);
-      return activeRange === 'session'
+      return activeRange === 'session' || activeRange === 'today'
         ? `~${fmtQuotaPct(usd, plan.fiveHourUsd, '5h')}`
-        : `~${fmtQuotaPct(usd, plan.weeklyUsd, 'wk')}`;
+        : `~${fmtQuotaPct(usd, plan.weeklyUsd, wkUnit)}`;
     };
     const fmtAltUnit = (usd) => {
       if (isQuota) return fmtUsd(usd);
-      return activeRange === 'session'
+      return activeRange === 'session' || activeRange === 'today'
         ? `~${fmtQuotaPct(usd, plan.fiveHourUsd, '5h')}`
-        : `~${fmtQuotaPct(usd, plan.weeklyUsd, 'wk')}`;
+        : `~${fmtQuotaPct(usd, plan.weeklyUsd, wkUnit)}`;
     };
 
     const periodPrompt = (p) => (p.inputTokens || 0) + (p.cachedTokens || 0);
@@ -1051,30 +1320,44 @@
     };
 
     const paygAllUsd = Number(paygTc?.totalCostUsd) || paygSessionSum.totalCostUsd || 0;
-    const paygTabLabel = paygAllUsd > 0 ? `API (PAYG) · ${fmtUsd(paygAllUsd)}` : 'API (PAYG)';
+    const paygTabLabel = paygAllUsd > 0 ? `${t('payg')} · ${fmtUsd(paygAllUsd)}` : t('payg');
 
-    const billingBarHtml = `
-      <div class="cost-billing-row">
+    const periodOptions = [
+      { id: 'session', label: t('periodSession'), short: t('periodSessionShort'), enabled: true },
+      { id: 'today', label: t('periodToday'), short: t('periodTodayShort'), enabled: Boolean(todaySum) },
+      { id: '7d', label: t('period7d'), short: t('period7dShort'), enabled: Boolean(last7) },
+      { id: '30d', label: t('period30d'), short: t('period30dShort'), enabled: Boolean(last30) },
+      { id: 'all', label: t('periodAll'), short: t('periodAllShort'), enabled: true },
+    ];
+    const activePeriodObj = periodOptions.find((p) => p.id === activeRange) || periodOptions[0];
+
+    const billingToggleHtml = hasAnyPayg
+      ? `
         <div class="segmented" role="tablist" aria-label="Billing source">
-          <button type="button" class="seg-btn${!isPayg ? ' on' : ''}" data-cost-billing="quota" role="tab" aria-selected="${!isPayg}">Quota plan</button>
+          <button type="button" class="seg-btn${!isPayg ? ' on' : ''}" data-cost-billing="quota" role="tab" aria-selected="${!isPayg}">${esc(t('quota'))}</button>
           <button type="button" class="seg-btn${isPayg ? ' on' : ''}" data-cost-billing="payg" role="tab" aria-selected="${isPayg}">${esc(paygTabLabel)}</button>
-        </div>
-      </div>
-    `;
+        </div>`
+      : `<span class="cost-plan-tag mono">${esc(plan.label)} · ${isQuota ? '%' : '$'}</span>`;
+
+    const periodMenuHtml = state.periodPickerOpen
+      ? `
+        <div class="period-menu" role="menu">
+          ${periodOptions.map((opt) => `
+            <button type="button" class="period-opt${opt.id === activeRange ? ' on' : ''}" data-cost-range="${opt.id}" role="menuitem"${opt.enabled ? '' : ' disabled'}>${esc(opt.label)}</button>
+          `).join('')}
+        </div>`
+      : '';
 
     const controlsHtml = `
-      ${billingBarHtml}
-      <div class="cost-controls">
-        <div class="segmented" role="tablist" aria-label="Usage period">
-          <button type="button" class="seg-btn${activeRange === 'session' ? ' on' : ''}" data-cost-range="session" role="tab" aria-selected="${activeRange === 'session'}">This conv</button>
-          <button type="button" class="seg-btn${activeRange === '30d' ? ' on' : ''}" data-cost-range="30d" role="tab" aria-selected="${activeRange === '30d'}"${last30 ? '' : ' disabled'}>30 days</button>
-          <button type="button" class="seg-btn${activeRange === 'all' ? ' on' : ''}" data-cost-range="all" role="tab" aria-selected="${activeRange === 'all'}">All time</button>
+      <div class="cost-controls-compact">
+        ${billingToggleHtml}
+        <div class="period-dd-wrap">
+          <button type="button" class="period-dd-btn${state.periodPickerOpen ? ' on' : ''}" data-toggle-period-picker aria-expanded="${state.periodPickerOpen}">
+            <span>${esc(activePeriodObj.short)}</span>
+            <span class="plan-tag">▾</span>
+          </button>
+          ${periodMenuHtml}
         </div>
-        ${isPayg ? '<span class="payg-pill">USD · Direct API</span>' : `
-        <div class="segmented" role="group" aria-label="Cost display unit">
-          <button type="button" class="seg-btn${!isQuota ? ' on' : ''}" data-cost-unit="usd" aria-pressed="${!isQuota}">USD</button>
-          <button type="button" class="seg-btn${isQuota ? ' on' : ''}" data-cost-unit="quota" aria-pressed="${isQuota}">Quota %</button>
-        </div>`}
       </div>
     `;
 
@@ -1082,25 +1365,38 @@
     if (activeRange !== 'session') heroMetaParts.push(`${active.sessionCount}s`);
     heroMetaParts.push(`${active.totalTurns}t`);
     heroMetaParts.push(`${periodCachePct(active)}% cache`);
-    if (activeRange === '30d') {
-      heroMetaParts.push(`${fmtCostOrQuota((active.totalCostUsd || 0) / 30)}/d`);
+    if (activeRange === '30d' || activeRange === '7d') {
+      const days = activeRange === '7d' ? 7 : 30;
+      heroMetaParts.push(`${fmtCostOrQuota((active.totalCostUsd || 0) / days)}/d`);
     }
 
     const heroTitle = isPayg
       ? `${fmtUsd(active.totalCostUsd)} · Pay-as-you-go API`
       : `${fmtUsd(active.totalCostUsd)} · ${plan.label} (${plan.note})`;
 
+    const hasUsage = active.totalTurns > 0 || active.totalTokens > 0;
+    const altOrBreakdown = !isPayg
+      ? `<span class="hero-sub-alt mono">${esc(fmtAltUnit(active.totalCostUsd))}</span>`
+      : `<span class="hero-sub-alt mono">in ${fmtUsd(active.inputCostUsd)} · c ${fmtUsd(active.cachedCostUsd)} · out ${fmtUsd(active.outputCostUsd)}</span>`;
+
+    const cavemanLineHtml = hasUsage && ((active.cavemanSavedUsd || 0) > 0 || (active.cavemanSavedTokens || 0) > 0)
+      ? `<div class="hero-sub-row hero-sub-caveman mono"><span>Caveman</span><span class="caveman-cost-val">~${fmtTok(active.cavemanSavedTokens || 0)} · ~${esc(fmtCostOrQuota(active.cavemanSavedUsd || 0))}</span></div>`
+      : '';
+
     const heroHtml = `
-      <div class="period-hero" title="${esc(heroTitle)}">
-        <span class="period-hero-val mono">${esc(fmtCostOrQuota(active.totalCostUsd))}</span>
-        <span class="period-hero-meta mono">${esc(heroMetaParts.join(' · '))}</span>
+      <div class="period-hero-card" title="${esc(heroTitle)}">
+        <div class="period-hero-top">
+          <span class="period-hero-val mono">${esc(fmtCostOrQuota(active.totalCostUsd))}</span>
+          <span class="period-hero-meta mono">${esc(heroMetaParts.join(' · '))}</span>
+        </div>
+        ${hasUsage ? `
+        <div class="hero-sub-row mono">
+          <span class="hero-sub-tok">${fmtTok(active.totalTokens)} (${fmtTok(active.inputTokens)} in · ${fmtTok(active.cachedTokens)} c · ${fmtTok(active.outputTokens)} out)</span>
+          ${altOrBreakdown}
+        </div>
+        ${cavemanLineHtml}` : `<div class="hero-sub-empty">${esc(isPayg ? t('noPaygPeriod') : t('noQuotaPeriod'))}</div>`}
       </div>
     `;
-
-    const periodLabel = activeRange === 'session' ? 'this conv' : activeRange === '30d' ? 'last 30 days' : 'all time';
-    const emptyMsg = isPayg
-      ? `<div class="cost-note">Bu dönem için Pay-as-you-go API kullanımı yok.</div>`
-      : `<div class="cost-note">Bu dönem için kotalı plan kullanımı yok.</div>`;
 
     const modelAccordions = (active.byModel || [])
       .map((m, idx) => `
@@ -1111,16 +1407,16 @@
           </summary>
           <div class="acc-body">
             <div class="item-row">
-              <span class="item-name">Volume</span>
-              <span class="item-tok mono">${activeRange !== 'session' ? `${m.sessions}s · ` : ''}${m.turns} ${m.turns === 1 ? 'turn' : 'turns'}</span>
+              <span class="item-name">${esc(t('volume'))}</span>
+              <span class="item-tok mono">${activeRange !== 'session' ? `${m.sessions}s · ` : ''}${m.turns} ${m.turns === 1 ? t('turn') : t('turns')}</span>
             </div>
             <div class="item-row">
-              <span class="item-name">Input / Cached / Output</span>
+              <span class="item-name">In / Cache / Out</span>
               <span class="item-tok mono">${fmtTok(m.inputTokens)} / ${fmtTok(m.cachedTokens)} / ${fmtTok(m.outputTokens)}</span>
             </div>
             ${!isPayg ? `
             <div class="item-row">
-              <span class="item-name">${isQuota ? 'API-equivalent USD' : 'Quota equivalent'}</span>
+              <span class="item-name">${esc(isQuota ? t('apiEquiv') : t('quotaEquiv'))}</span>
               <span class="item-tok mono">${esc(fmtAltUnit(m.costUsd))}</span>
             </div>` : ''}
           </div>
@@ -1128,39 +1424,40 @@
       `)
       .join('');
 
-    const selAcct = state.accountFilter && state.accountFilter !== 'all' ? state.accountFilter : 'all';
-    const acctObj = selAcct !== 'all' ? (snap?.accounts || []).find((a) => a.id === selAcct) : null;
-    const acctNote = selAcct === 'all' ? 'Tüm hesaplar' : (acctObj?.shortLabel || selAcct);
-    const footerNote = isPayg
-      ? `Pay-as-you-go API · ${acctNote} · Kotalı plan istatistiklerinden ayrı`
-      : `Plan: ${plan.label} (${plan.tag}) · ${acctNote} · Local SQLite`;
+    const topConvs = activeRange !== 'session' && Array.isArray(active.topConversations) ? active.topConversations : [];
+    const topConvsHtml = topConvs.length > 0
+      ? `
+        <details class="acc">
+          <summary>
+            <span class="acc-title">${esc(t('topConvs'))}</span>
+            <span class="acc-count mono">${topConvs.length}</span>
+          </summary>
+          <div class="acc-body">
+            ${topConvs.map((c) => {
+              const dt = c.lastStepAt
+                ? new Date(c.lastStepAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+                : '';
+              const shortId = String(c.id || '').slice(0, 8);
+              const label = c.primaryModel ? `${shortId} · ${c.primaryModel}` : shortId;
+              return `
+                <div class="item-row clickable" data-open-conv="${esc(c.id)}" role="button" tabindex="0" title="${esc(c.id)} · ${c.turns}t · ${fmtTok(c.totalTokens)}">
+                  <span class="item-main">
+                    <span class="item-name mono">${esc(label)}</span>
+                    ${dt ? `<span class="badge">${esc(dt)}</span>` : ''}
+                  </span>
+                  <span class="item-tok mono">${esc(fmtCostOrQuota(c.costUsd))}</span>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </details>
+      `
+      : '';
 
     body.innerHTML = `
       ${controlsHtml}
       ${heroHtml}
-      ${active.totalTurns > 0 || active.totalTokens > 0 ? `
-      <div class="cost-meta-rows">
-        <div class="item-row">
-          <span class="item-name">Tokens (${periodLabel})</span>
-          <span class="item-tok mono">${fmtTok(active.totalTokens)} (${fmtTok(active.inputTokens)} in · ${fmtTok(active.cachedTokens)} cache · ${fmtTok(active.outputTokens)} out)</span>
-        </div>
-        ${!isPayg ? `
-        <div class="item-row">
-          <span class="item-name">${isQuota ? 'API-equivalent total' : 'Quota equivalent'}</span>
-          <span class="item-tok mono">${esc(fmtAltUnit(active.totalCostUsd))}</span>
-        </div>` : `
-        <div class="item-row">
-          <span class="item-name">Cost breakdown</span>
-          <span class="item-tok mono">in ${fmtUsd(active.inputCostUsd)} · cache ${fmtUsd(active.cachedCostUsd)} · out ${fmtUsd(active.outputCostUsd)}</span>
-        </div>`}
-        ${(active.cavemanSavedUsd || 0) > 0 || (active.cavemanSavedTokens || 0) > 0 ? `
-        <div class="item-row">
-          <span class="item-name">Caveman savings</span>
-          <span class="caveman-cost-val mono">~${fmtTok(active.cavemanSavedTokens || 0)} tok · ~${esc(fmtCostOrQuota(active.cavemanSavedUsd || 0))}</span>
-        </div>` : ''}
-      </div>` : emptyMsg}
-      ${modelAccordions ? `<div class="accordions">${modelAccordions}</div>` : ''}
-      <div class="cost-note">${esc(footerNote)}</div>
+      ${modelAccordions || topConvsHtml ? `<div class="accordions">${modelAccordions}${topConvsHtml}</div>` : ''}
     `;
     renderQuotaHistoryCard(snap, !isPayg);
     return true;
@@ -1240,28 +1537,32 @@
     const curr = series?.current || null;
 
     const trendMeta = (trend, delta) => {
-      if (trend === 'down') return { cls: 'tone-bad', text: `↓ ${fmtSignedPct(delta)} Azaldı` };
-      if (trend === 'up') return { cls: 'tone-good', text: `↑ ${fmtSignedPct(delta)} Arttı` };
-      if (trend === 'same') return { cls: 'tone-flat', text: `≈ Aynı (${fmtSignedPct(delta)})` };
-      return { cls: 'tone-flat', text: 'Referans toplanıyor' };
+      if (trend === 'down') return { cls: 'tone-bad', text: `↓ ${fmtSignedPct(delta)} ${t('qhDown')}` };
+      if (trend === 'up') return { cls: 'tone-good', text: `↑ ${fmtSignedPct(delta)} ${t('qhUp')}` };
+      if (trend === 'same') return { cls: 'tone-flat', text: `≈ ${t('qhSame')} (${fmtSignedPct(delta)})` };
+      return { cls: 'tone-flat', text: t('qhGathering') };
     };
 
     const tokTrend = trendMeta(series?.trend, series?.vsBaselineTokensPct);
     const usdTrend = trendMeta(series?.usdTrend, series?.vsBaselineUsdPct);
+    const fmtRoundUsd = (v) => {
+      if (v == null || !Number.isFinite(v)) return '—';
+      return v >= 10 ? `$${Math.round(v)}` : fmtUsd(v);
+    };
 
     const headerHtml = `
       <div class="qh-head">
         <div class="qh-title-wrap">
-          <span class="qh-title">Quota Efficiency</span>
-          <span class="qh-sub">${winKind === 'weekly' ? 'Haftalık' : '5 saatlik'} · Token / %1 Kota</span>
+          <span class="qh-title">${esc(t('qhTitle'))}</span>
+          <span class="qh-sub">${esc(winKind === 'weekly' ? t('qhWeekly') : t('qh5h'))} · Tok / 1%</span>
         </div>
         <div class="qh-controls">
           <div class="segmented" role="group" aria-label="Model group">
-            <button type="button" class="seg-btn${groupKind === 'gemini' ? ' on' : ''}" data-qh-group="gemini">Gemini</button>
+            <button type="button" class="seg-btn${groupKind === 'gemini' ? ' on' : ''}" data-qh-group="gemini">Gem</button>
             <button type="button" class="seg-btn${groupKind === '3p' ? ' on' : ''}" data-qh-group="3p">3P</button>
           </div>
           <div class="segmented" role="group" aria-label="Quota window">
-            <button type="button" class="seg-btn${winKind === 'weekly' ? ' on' : ''}" data-qh-window="weekly">Weekly</button>
+            <button type="button" class="seg-btn${winKind === 'weekly' ? ' on' : ''}" data-qh-window="weekly">${esc(t('qhWin7d'))}</button>
             <button type="button" class="seg-btn${winKind === '5h' ? ' on' : ''}" data-qh-window="5h">5h</button>
           </div>
         </div>
@@ -1272,33 +1573,33 @@
       box.innerHTML = `
         <div class="qh-card">
           ${headerHtml}
-          <div class="qh-empty">Henüz kayıtlı ${winKind === 'weekly' ? 'haftalık' : '5h'} kota döngüsü yok. Canlı kota verisi geldikçe otomatik kaydedilir.</div>
+          <div class="qh-empty">${esc(t('qhEmpty'))}</div>
         </div>
       `;
       return;
     }
 
     const currTokRate = curr.tokensPerPct != null ? `${fmtTok(curr.tokensPerPct)}/1%` : '—';
-    const currUsdFull = curr.estFullUsd != null ? fmtUsd(curr.estFullUsd) : '—';
+    const currUsdFull = curr.estFullUsd != null ? fmtRoundUsd(curr.estFullUsd) : '—';
     const baseTokRate = series.baselineAvgTokensPerPct != null ? `${fmtTok(series.baselineAvgTokensPerPct)}/1%` : '—';
-    const baseUsdFull = series.baselineAvgEstFullUsd != null ? fmtUsd(series.baselineAvgEstFullUsd) : '—';
+    const baseUsdFull = series.baselineAvgEstFullUsd != null ? fmtRoundUsd(series.baselineAvgEstFullUsd) : '—';
 
     const summaryHtml = `
       <div class="qh-summary">
         <div class="qh-verdict-row">
           <span class="qh-badge ${tokTrend.cls}">${esc(tokTrend.text)}</span>
-          ${curr.lowSample ? '<span class="qh-low-pill" title="Kota kullanımı %5 altında; erken örneklem gürültülü olabilir">düşük örneklem (&lt;5%)</span>' : ''}
+          ${curr.lowSample ? `<span class="qh-low-pill">${esc(t('qhLow'))}</span>` : ''}
         </div>
         <div class="qh-metrics">
           <div class="qh-metric">
-            <span class="qh-m-label">Bu döngü (Tok / %1)</span>
+            <span class="qh-m-label">${esc(t('qhCurrCycle'))}</span>
             <span class="qh-m-val mono">${esc(currTokRate)}</span>
-            <span class="qh-m-sub mono">Ort: ${esc(baseTokRate)} (${series.baselineCount} ö.)</span>
+            <span class="qh-m-sub mono">${esc(t('qhAvg'))}: ${esc(baseTokRate)} (${series.baselineCount} ${esc(t('qhSampleAbbr'))})</span>
           </div>
           <div class="qh-metric">
-            <span class="qh-m-label">Tahmini %100 Bütçe</span>
+            <span class="qh-m-label">${esc(t('qhEstFull'))}</span>
             <span class="qh-m-val mono">${esc(currUsdFull)}</span>
-            <span class="qh-m-sub mono ${usdTrend.cls}">Ort: ${esc(baseUsdFull)}${series.vsBaselineUsdPct != null ? ` · ${fmtSignedPct(series.vsBaselineUsdPct)}` : ''}</span>
+            <span class="qh-m-sub mono ${usdTrend.cls}">${esc(t('qhAvg'))}: ${esc(baseUsdFull)}${series.vsBaselineUsdPct != null ? ` · ${fmtSignedPct(series.vsBaselineUsdPct)}` : ''}</span>
           </div>
         </div>
       </div>
@@ -1324,12 +1625,12 @@
             ? fmtSignedPct(c.deltaTokensPct)
             : '—';
         return `
-          <div class="qh-row${idx === 0 ? ' current' : ''}${c.lowSample ? ' low' : ''}" title="Input ${fmtTok(c.inputTokens)} · Cache ${fmtTok(c.cachedTokens)} · Out ${fmtTok(c.outputTokens)} · Billed ${fmtTok(c.billedTokens)} · ${fmtUsd(c.costUsd)} (${c.samples} samples)">
-            <span class="qh-c-date">${esc(dateStr)}${idx === 0 ? ' <span class="qh-now">aktif</span>' : ''}</span>
+          <div class="qh-row${idx === 0 ? ' current' : ''}${c.lowSample ? ' low' : ''}" title="In ${fmtTok(c.inputTokens)} · Cache ${fmtTok(c.cachedTokens)} · Out ${fmtTok(c.outputTokens)} · ${fmtUsd(c.costUsd)} (${c.samples} samples)">
+            <span class="qh-c-date">${esc(dateStr)}${idx === 0 ? ` <span class="qh-now">${esc(t('qhActive'))}</span>` : ''}</span>
             <span class="qh-c-pct mono">${c.usedPct.toFixed(1)}%</span>
             <span class="qh-c-tok mono">${fmtTok(c.totalTokens)}</span>
             <span class="qh-c-rate mono">${c.tokensPerPct != null ? fmtTok(c.tokensPerPct) : '—'}</span>
-            <span class="qh-c-usd mono">${c.estFullUsd != null ? fmtUsd(c.estFullUsd) : '—'}</span>
+            <span class="qh-c-usd mono">${fmtRoundUsd(c.estFullUsd)}</span>
             <span class="qh-c-delta mono ${dCls}">${esc(deltaStr)}</span>
           </div>
         `;
@@ -1343,16 +1644,16 @@
         ${sparkHtml}
         <div class="qh-table">
           <div class="qh-row qh-row-head">
-            <span>Döngü</span>
-            <span class="qh-r">Kota</span>
-            <span class="qh-r">Token</span>
-            <span class="qh-r">Tok/%1</span>
-            <span class="qh-r">100% $</span>
-            <span class="qh-r">Fark</span>
+            <span>${esc(t('qhColCycle'))}</span>
+            <span class="qh-r">${esc(t('qhColQuota'))}</span>
+            <span class="qh-r">${esc(t('qhColTok'))}</span>
+            <span class="qh-r">${esc(t('qhColRate'))}</span>
+            <span class="qh-r">${esc(t('qhColFull'))}</span>
+            <span class="qh-r">${esc(t('qhColDelta'))}</span>
           </div>
           ${rowsHtml}
         </div>
-        <div class="qh-foot">±%5 içi stabil sayılır · %5 altı kullanım ortalama hesabına katılmaz</div>
+        <div class="qh-foot">${esc(t('qhFoot'))}</div>
       </div>
     `;
   }
@@ -1925,11 +2226,14 @@
       setMainTab(tabBtn.dataset.mainTab);
       return;
     }
-    const planToggle = e.target.closest('[data-toggle-plan-picker]');
-    if (planToggle) {
+    const settingsToggle = e.target.closest('[data-toggle-settings]');
+    if (settingsToggle) {
       e.stopPropagation();
-      state.planPickerOpen = !state.planPickerOpen;
-      if (state.planPickerOpen) state.accountPickerOpen = false;
+      state.settingsOpen = !state.settingsOpen;
+      if (state.settingsOpen) {
+        state.accountPickerOpen = false;
+        state.periodPickerOpen = false;
+      }
       if (state.snap) renderLiveQuota(state.snap);
       return;
     }
@@ -1937,8 +2241,33 @@
     if (acctToggle) {
       e.stopPropagation();
       state.accountPickerOpen = !state.accountPickerOpen;
-      if (state.accountPickerOpen) state.planPickerOpen = false;
+      if (state.accountPickerOpen) {
+        state.settingsOpen = false;
+        state.periodPickerOpen = false;
+      }
       if (state.snap) renderLiveQuota(state.snap);
+      return;
+    }
+    const periodToggle = e.target.closest('[data-toggle-period-picker]');
+    if (periodToggle) {
+      e.stopPropagation();
+      state.periodPickerOpen = !state.periodPickerOpen;
+      if (state.periodPickerOpen) {
+        state.settingsOpen = false;
+        state.accountPickerOpen = false;
+      }
+      if (state.snap) renderTotalCost(state.snap);
+      return;
+    }
+    const langBtn = e.target.closest('[data-set-lang]');
+    if (langBtn) {
+      e.stopPropagation();
+      state.lang = langBtn.dataset.setLang === 'en' ? 'en' : 'tr';
+      try {
+        localStorage.setItem('context_panel_lang', state.lang);
+      } catch {}
+      applyStaticI18n();
+      if (state.snap) render(state.snap);
       return;
     }
     const setAcctBtn = e.target.closest('[data-set-account]');
@@ -1958,7 +2287,6 @@
     if (setPlanBtn) {
       e.stopPropagation();
       state.planMode = setPlanBtn.dataset.setPlan;
-      state.planPickerOpen = false;
       try {
         localStorage.setItem('context_panel_plan_mode', state.planMode);
       } catch {}
@@ -1976,7 +2304,6 @@
       const val = Math.max(5, Number(input?.value) || state.customWeeklyUsd);
       state.customWeeklyUsd = val;
       state.planMode = 'custom';
-      state.planPickerOpen = false;
       try {
         localStorage.setItem('context_panel_plan_mode', 'custom');
         localStorage.setItem('context_panel_custom_weekly', String(val));
@@ -1991,7 +2318,14 @@
     const fontUpBtn = e.target.closest('#font-scale-up-btn');
     if (fontUpBtn && !fontUpBtn.disabled) {
       e.stopPropagation();
-      applyFontScale(state.fontScale * 1.5, true);
+      applyFontScale(state.fontScale * 1.25, true);
+      return;
+    }
+    const fontDownBtn = e.target.closest('#font-scale-down-btn');
+    if (fontDownBtn && !fontDownBtn.disabled) {
+      e.stopPropagation();
+      const next = state.fontScale / 1.25;
+      applyFontScale(next < 1.05 ? 1 : next, true);
       return;
     }
     const fontResetBtn = e.target.closest('#font-scale-reset-btn');
@@ -2007,7 +2341,7 @@
         d.open = expand;
       });
       toggleAllAcc.setAttribute('aria-expanded', String(expand));
-      toggleAllAcc.textContent = expand ? 'Collapse all' : 'Expand all';
+      toggleAllAcc.textContent = expand ? t('collapseAll') : t('expandAll');
       return;
     }
     const dismissUpd = e.target.closest('[data-dismiss-update]');
@@ -2093,8 +2427,10 @@
     }
     const costBtn = e.target.closest('[data-cost-range]');
     if (costBtn && !costBtn.disabled) {
+      e.stopPropagation();
       const next = costBtn.dataset.costRange;
-      state.costRange = ['session', '30d', 'all'].includes(next) ? next : 'session';
+      state.costRange = ['session', 'today', '7d', '30d', 'all'].includes(next) ? next : 'session';
+      state.periodPickerOpen = false;
       try {
         localStorage.setItem('context_panel_cost_range', state.costRange);
       } catch {}
@@ -2103,12 +2439,33 @@
     }
     const unitBtn = e.target.closest('[data-cost-unit]');
     if (unitBtn) {
+      e.stopPropagation();
       state.costUnit = unitBtn.dataset.costUnit === 'quota' ? 'quota' : 'usd';
       try {
         localStorage.setItem('context_panel_cost_unit', state.costUnit);
       } catch {}
-      if (state.snap) renderTotalCost(state.snap);
+      if (state.snap) {
+        renderLiveQuota(state.snap);
+        renderTopEfficiency(state.snap);
+        renderTotalCost(state.snap);
+      }
       return;
+    }
+    // Close open popovers when clicking outside them
+    if (
+      (state.settingsOpen && !e.target.closest('.settings-panel')) ||
+      (state.accountPickerOpen && !e.target.closest('.acct-picker')) ||
+      (state.periodPickerOpen && !e.target.closest('.period-dd-wrap'))
+    ) {
+      const hadTop = state.settingsOpen || state.accountPickerOpen;
+      const hadPeriod = state.periodPickerOpen;
+      state.settingsOpen = false;
+      state.accountPickerOpen = false;
+      state.periodPickerOpen = false;
+      if (state.snap) {
+        if (hadTop) renderLiveQuota(state.snap);
+        if (hadPeriod) renderTotalCost(state.snap);
+      }
     }
     const qhGroupBtn = e.target.closest('[data-qh-group]');
     if (qhGroupBtn) {

@@ -391,6 +391,38 @@ export class CostStore {
       GROUP BY m.model_id
       ORDER BY cost_usd DESC, total_tokens DESC
     `);
+    this._stmtTopConvsByMode = this.db.prepare(`
+      SELECT
+        s.conversation_id AS id,
+        COALESCE(SUM(m.turns), 0) AS turns,
+        COALESCE(SUM(m.total_tokens), 0) AS total_tokens,
+        COALESCE(SUM(m.cost_usd), 0) AS cost_usd,
+        MAX(m.model_label) AS primary_model,
+        COALESCE(s.last_step_at, '') AS last_step_at,
+        s.transcript_mtime AS transcript_mtime
+      FROM session_models m
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = ? AND ${acctFilter}
+      GROUP BY s.conversation_id
+      ORDER BY cost_usd DESC, total_tokens DESC
+      LIMIT 5
+    `);
+    this._stmtTopConvsByModeSince = this.db.prepare(`
+      SELECT
+        s.conversation_id AS id,
+        COALESCE(SUM(m.turns), 0) AS turns,
+        COALESCE(SUM(m.total_tokens), 0) AS total_tokens,
+        COALESCE(SUM(m.cost_usd), 0) AS cost_usd,
+        MAX(m.model_label) AS primary_model,
+        COALESCE(s.last_step_at, '') AS last_step_at,
+        s.transcript_mtime AS transcript_mtime
+      FROM session_models m
+      JOIN sessions s ON s.conversation_id = m.conversation_id
+      WHERE m.turns > 0 AND s.turns > 0 AND m.billing_mode = ? AND ${acctFilter} AND ${sinceFilter('s.')}
+      GROUP BY s.conversation_id
+      ORDER BY cost_usd DESC, total_tokens DESC
+      LIMIT 5
+    `);
     this._stmtGroupCostSinceAll = this.db.prepare(`
       SELECT COALESCE(SUM(m.cost_usd), 0) AS cost_usd
       FROM session_models m
@@ -758,7 +790,7 @@ export class CostStore {
     return { scanned: seen.size, synced };
   }
 
-  _buildPeriodSummary(row, modelRows, currency, periodDays = null) {
+  _buildPeriodSummary(row, modelRows, currency, periodDays = null, topConvRows = []) {
     const inputTokens = Number(row?.input_tokens) || 0;
     const cachedTokens = Number(row?.cached_tokens) || 0;
     const outputTokens = Number(row?.output_tokens) || 0;
@@ -779,6 +811,14 @@ export class CostStore {
       totalTokens: Number(m.total_tokens) || 0,
       costUsd: Number(m.cost_usd) || 0,
     }));
+    const topConversations = (topConvRows || []).map((c) => ({
+      id: c.id,
+      turns: Number(c.turns) || 0,
+      totalTokens: Number(c.total_tokens) || 0,
+      costUsd: Number(c.cost_usd) || 0,
+      primaryModel: c.primary_model || '',
+      lastStepAt: c.last_step_at || (c.transcript_mtime ? new Date(c.transcript_mtime).toISOString() : ''),
+    }));
 
     return {
       currency,
@@ -797,6 +837,7 @@ export class CostStore {
       cacheHitRatio,
       dailyAvgCostUsd: periodDays > 0 ? totalCostUsd / periodDays : null,
       byModel,
+      topConversations,
     };
   }
 
@@ -806,19 +847,47 @@ export class CostStore {
     const allTime = this._buildPeriodSummary(
       this._stmtSummaryByMode.get(mode, acct, acct),
       this._stmtByModelByMode.all(mode, acct, acct),
-      currency
+      currency,
+      null,
+      this._stmtTopConvsByMode.all(mode, acct, acct)
     );
+
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const todayIso = new Date(todayStart).toISOString();
+    const today = this._buildPeriodSummary(
+      this._stmtSummaryByModeSince.get(mode, acct, acct, todayIso, todayStart),
+      this._stmtByModelByModeSince.all(mode, acct, acct, todayIso, todayStart),
+      currency,
+      1,
+      this._stmtTopConvsByModeSince.all(mode, acct, acct, todayIso, todayStart)
+    );
+
+    const cutoff7Ms = Date.now() - 7 * 86400 * 1000;
+    const cutoff7Iso = new Date(cutoff7Ms).toISOString();
+    const last7Days = this._buildPeriodSummary(
+      this._stmtSummaryByModeSince.get(mode, acct, acct, cutoff7Iso, cutoff7Ms),
+      this._stmtByModelByModeSince.all(mode, acct, acct, cutoff7Iso, cutoff7Ms),
+      currency,
+      7,
+      this._stmtTopConvsByModeSince.all(mode, acct, acct, cutoff7Iso, cutoff7Ms)
+    );
+
     const cutoffMs = Date.now() - 30 * 86400 * 1000;
     const cutoffIso = new Date(cutoffMs).toISOString();
     const last30Days = this._buildPeriodSummary(
       this._stmtSummaryByModeSince.get(mode, acct, acct, cutoffIso, cutoffMs),
       this._stmtByModelByModeSince.all(mode, acct, acct, cutoffIso, cutoffMs),
       currency,
-      30
+      30,
+      this._stmtTopConvsByModeSince.all(mode, acct, acct, cutoffIso, cutoffMs)
     );
+
     return {
       ...allTime,
       allTime,
+      today,
+      last7Days,
       last30Days,
     };
   }
