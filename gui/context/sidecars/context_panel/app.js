@@ -113,6 +113,8 @@
       expandAll: 'Tümünü aç',
       collapseAll: 'Tümünü kapat',
       allDrilldowns: 'Tüm detaylar',
+      planSetupTitle: 'Planınızı seçin',
+      planSetupDesc: 'Henüz yeterli kota verisi yok. Kota % hesaplaması için planınızı seçin:',
     },
     en: {
       tabBreakdown: 'Breakdown',
@@ -181,6 +183,8 @@
       expandAll: 'Expand all',
       collapseAll: 'Collapse all',
       allDrilldowns: 'All drill-downs',
+      planSetupTitle: 'Select your plan',
+      planSetupDesc: 'Not enough quota data yet. Pick your plan for Quota % estimates:',
     },
   };
 
@@ -193,11 +197,12 @@
     viewMode: localStorage.getItem('context_panel_view') === 'grid' ? 'grid' : 'bar',
     mainTab: ['breakdown', 'cost', 'tools', 'inspections'].includes(savedMainTab) ? savedMainTab : 'breakdown',
     costRange: ['session', 'today', '7d', '30d', 'all'].includes(savedCostRange) ? savedCostRange : 'session',
-    costUnit: savedCostUnit === 'quota' ? 'quota' : 'usd',
+    costUnit: savedCostUnit === 'usd' ? 'usd' : 'quota',
     costBilling: ['auto', 'quota', 'payg'].includes(savedCostBilling) ? savedCostBilling : 'auto',
     quotaHistGroup: savedQhGroup === '3p' ? '3p' : 'gemini',
     quotaHistWindow: savedQhWindow === '5h' ? '5h' : 'weekly',
     planMode: ['auto', 'free', 'pro', 'ultra', 'custom'].includes(savedPlanMode) ? savedPlanMode : 'auto',
+    planConfigured: Boolean(savedPlanMode),
     customWeeklyUsd: Math.max(5, savedCustomWeekly),
     settingsOpen: false,
     periodPickerOpen: false,
@@ -926,6 +931,22 @@
       `
       : '';
 
+    const showPlanPrompt = !state.planConfigured && snap?.quotaCalibration?.confidence !== 'calibrated';
+    const planPromptHtml = showPlanPrompt
+      ? `
+        <div class="plan-setup-card" role="region" aria-label="${esc(t('planSetupTitle'))}">
+          <div class="plan-setup-head">${esc(t('planSetupTitle'))}</div>
+          <div class="plan-setup-desc">${esc(t('planSetupDesc'))}</div>
+          <div class="plan-setup-opts">
+            <button type="button" class="plan-opt" data-set-plan="free">Free</button>
+            <button type="button" class="plan-opt" data-set-plan="pro">Pro</button>
+            <button type="button" class="plan-opt" data-set-plan="ultra">Ultra</button>
+            <button type="button" class="plan-opt" data-set-plan="auto">Auto</button>
+          </div>
+        </div>
+      `
+      : '';
+
     strip.classList.remove('hidden');
     strip.innerHTML = `
       <div class="lq-top-bar">
@@ -943,6 +964,7 @@
       </div>
       ${settingsHtml}
       ${accountPickerHtml}
+      ${planPromptHtml}
       ${cardsHtml ? `<div class="quota-bar">${cardsHtml}</div>` : paygBannerHtml}
     `;
   }
@@ -2287,6 +2309,7 @@
     if (setPlanBtn) {
       e.stopPropagation();
       state.planMode = setPlanBtn.dataset.setPlan;
+      state.planConfigured = true;
       try {
         localStorage.setItem('context_panel_plan_mode', state.planMode);
       } catch {}
@@ -2304,6 +2327,7 @@
       const val = Math.max(5, Number(input?.value) || state.customWeeklyUsd);
       state.customWeeklyUsd = val;
       state.planMode = 'custom';
+      state.planConfigured = true;
       try {
         localStorage.setItem('context_panel_plan_mode', 'custom');
         localStorage.setItem('context_panel_custom_weekly', String(val));

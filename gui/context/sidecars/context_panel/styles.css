@@ -1471,3 +1471,30 @@ details.acc:not([open])::details-content { block-size: 0; }
     display: none;
   }
 }
+
+/* First-run Plan Setup Prompt */
+.plan-setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--cx-surface-2, var(--cx-surface));
+  border: 1px solid color-mix(in srgb, var(--cx-primary) 40%, var(--cx-border));
+}
+.plan-setup-head {
+  font-size: var(--t-label);
+  font-weight: 600;
+  color: var(--cx-fg);
+}
+.plan-setup-desc {
+  font-size: var(--t-meta);
+  color: var(--cx-fg-muted);
+  line-height: 1.35;
+}
+.plan-setup-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}

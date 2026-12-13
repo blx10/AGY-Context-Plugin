@@ -19,12 +19,16 @@ import {
   closeCostStore,
   listConversationsFiltered,
   loadContextSnapshot,
+  loadTuiSettings,
+  saveTuiSettings,
 } from './engine/metrics.mjs';
 import {
+  PLAN_PICKER_OPTIONS,
   createStyler,
   renderCompactLines,
   renderConversationPicker,
   renderFullLines,
+  renderPlanPicker,
   renderStatusLine,
   truncateVisible,
 } from './engine/render.mjs';
@@ -64,7 +68,7 @@ Options:
   --view <mode>       Initial visualization: bar | grid (default: bar)
   --period <p>        Cost period: session | today | 7d | 30d | all (default: session)
   --billing <mode>    Billing source: auto | quota | payg (default: auto)
-  --unit <u>          Cost display unit: usd | quota (default: usd)
+  --unit <u>          Cost display unit: quota | usd (default: quota)
   --plan <p>          Quota plan: auto | free | pro | ultra | <weeklyUsd> (default: auto)
   --qh-group <g>      Quota efficiency group: gemini | 3p (default: gemini)
   --qh-window <w>     Quota efficiency window: weekly | 5h (default: weekly)
@@ -92,20 +96,22 @@ Interactive Keys:
 }
 
 function parseArgs(argv) {
+  const saved = loadTuiSettings();
   const opts = {
     mode: '', // 'watch' | 'once' | 'compact' | 'json' | 'statusline' | 'list'
     conv: '',
     source: 'all',
-    account: 'all',
+    account: typeof saved.account === 'string' && saved.account ? saved.account : 'all',
     view: 'bar',
     period: 'session',
     billing: 'auto',
-    unit: 'usd',
-    plan: 'auto',
-    customWeeklyUsd: 100,
+    unit: saved.costUnit === 'usd' ? 'usd' : 'quota',
+    plan: ['auto', 'free', 'pro', 'ultra', 'custom'].includes(saved.planMode) ? saved.planMode : 'auto',
+    planConfigured: Boolean(saved.planMode),
+    customWeeklyUsd: Number(saved.customWeeklyUsd) || 100,
     qhGroup: 'gemini',
     qhWindow: 'weekly',
-    lang: 'en',
+    lang: saved.lang === 'tr' ? 'tr' : 'en',
     allSections: false,
     expandInline: false,
     showHistory: false,
@@ -154,6 +160,7 @@ function parseArgs(argv) {
       } else {
         opts.plan = pVal;
       }
+      opts.planConfigured = true;
     }
     else if (arg === '--qh-group' && argv[i + 1]) opts.qhGroup = argv[++i].toLowerCase();
     else if (arg === '--qh-window' && argv[i + 1]) opts.qhWindow = argv[++i].toLowerCase();
@@ -355,8 +362,9 @@ async function runInteractive(opts) {
     viewMode: opts.view === 'grid' ? 'grid' : 'bar',
     costRange: ['session', 'today', '7d', '30d', 'all'].includes(opts.period) ? opts.period : 'session',
     costBilling: ['auto', 'quota', 'payg'].includes(opts.billing) ? opts.billing : 'auto',
-    costUnit: opts.unit === 'quota' ? 'quota' : 'usd',
+    costUnit: opts.unit === 'usd' ? 'usd' : 'quota',
     planMode: ['auto', 'free', 'pro', 'ultra', 'custom'].includes(opts.plan) ? opts.plan : 'auto',
+    planConfigured: Boolean(opts.planConfigured),
     customWeeklyUsd: Number(opts.customWeeklyUsd) || 100,
     qhGroup: opts.qhGroup === '3p' ? '3p' : 'gemini',
     qhWindow: opts.qhWindow === '5h' ? '5h' : 'weekly',
@@ -368,6 +376,8 @@ async function runInteractive(opts) {
     pickerOpen: false,
     pickerList: [],
     pickerIdx: 0,
+    planPickerOpen: false,
+    planPickerIdx: 1,
     snap: null,
     statusMsg: '',
     updateNotice: '',
@@ -399,7 +409,9 @@ async function runInteractive(opts) {
     const bodyHeight = Math.max(4, rows - 2);
 
     let contentLines;
-    if (state.pickerOpen) {
+    if (state.planPickerOpen) {
+      contentLines = renderPlanPicker(state.planPickerIdx, cols, S, state.lang);
+    } else if (state.pickerOpen) {
       contentLines = renderConversationPicker(
         state.pickerList,
         state.pickerIdx,
@@ -438,9 +450,11 @@ async function runInteractive(opts) {
         ? ` ${state.scrollOffset + 1}-${Math.min(contentLines.length, state.scrollOffset + bodyHeight)}/${contentLines.length}`
         : '';
     const notice = state.statusMsg || state.updateNotice;
-    const footerHelp = state.pickerOpen
-      ? ' ↑/↓ Select · Enter Open · Esc Cancel '
-      : ` [v]View [p]Per [b]Bill [$]Unit [P]Plan [A]Acct [t/w]QH [l]Lang [e]Exp [h]Hist [1-9,0/a]Sec [c]Conv [r]Ref [u]Upd [q]Quit${scrollInfo}${notice ? ` · ${notice}` : ''} `;
+    const footerHelp = state.planPickerOpen
+      ? ' ↑/↓ Select · 1-4 Quick pick · Enter Confirm · Esc Auto '
+      : state.pickerOpen
+        ? ' ↑/↓ Select · Enter Open · Esc Cancel '
+        : ` [v]View [p]Per [b]Bill [$]Unit [P]Plan [A]Acct [t/w]QH [l]Lang [e]Exp [h]Hist [1-9,0/a]Sec [c]Conv [r]Ref [u]Upd [q]Quit${scrollInfo}${notice ? ` · ${notice}` : ''} `;
     const footer = S.inverse(truncateVisible(footerHelp.padEnd(cols, ' '), cols));
 
     const frame = `\x1b[H${visible.map((l) => `${l}\x1b[K`).join('\n')}\n\x1b[K\n${footer}\x1b[K`;
@@ -493,6 +507,32 @@ async function runInteractive(opts) {
       process.exit(0);
     }
 
+    if (state.planPickerOpen) {
+      const applyPlanChoice = (planId) => {
+        state.planMode = planId || 'auto';
+        state.planConfigured = true;
+        state.planPickerOpen = false;
+        saveTuiSettings({ planMode: state.planMode, costUnit: state.costUnit });
+        draw();
+      };
+      if (key === '\x1b' || key === 'q') {
+        applyPlanChoice('auto');
+      } else if (key === '\x1b[A' || key === 'k') {
+        state.planPickerIdx = Math.max(0, state.planPickerIdx - 1);
+        draw();
+      } else if (key === '\x1b[B' || key === 'j') {
+        state.planPickerIdx = Math.min(PLAN_PICKER_OPTIONS.length - 1, state.planPickerIdx + 1);
+        draw();
+      } else if (key === '1' || key === '2' || key === '3' || key === '4') {
+        const opt = PLAN_PICKER_OPTIONS[Number(key) - 1];
+        if (opt) applyPlanChoice(opt.id);
+      } else if (key === '\r' || key === '\n') {
+        const opt = PLAN_PICKER_OPTIONS[state.planPickerIdx];
+        applyPlanChoice(opt?.id || 'auto');
+      }
+      return;
+    }
+
     if (state.pickerOpen) {
       if (key === '\x1b' || key === 'q') {
         state.pickerOpen = false;
@@ -539,12 +579,15 @@ async function runInteractive(opts) {
       draw();
     } else if (key === '$' || key === 'm') {
       state.costUnit = state.costUnit === 'quota' ? 'usd' : 'quota';
+      saveTuiSettings({ costUnit: state.costUnit });
       state.openSections.add('2');
       draw();
     } else if (key === 'P') {
       const order = ['auto', 'free', 'pro', 'ultra'];
       const idx = order.indexOf(state.planMode);
       state.planMode = order[(idx + 1) % order.length];
+      state.planConfigured = true;
+      saveTuiSettings({ planMode: state.planMode });
       state.openSections.add('2');
       draw();
     } else if (key === 't') {
@@ -559,11 +602,13 @@ async function runInteractive(opts) {
       const accts = ['all', ...(state.snap?.accounts || []).map((a) => a.id).filter(Boolean)];
       const curIdx = accts.indexOf(state.account);
       state.account = accts[(curIdx + 1) % accts.length] || 'all';
+      saveTuiSettings({ account: state.account });
       state.statusMsg = `account: ${state.account}`;
       draw();
       await refresh(false);
     } else if (key === 'l') {
       state.lang = state.lang === 'tr' ? 'en' : 'tr';
+      saveTuiSettings({ lang: state.lang });
       draw();
     } else if (key === 'e') {
       state.expandInline = !state.expandInline;
@@ -634,6 +679,10 @@ async function runInteractive(opts) {
   });
 
   await refresh(false);
+  if (!state.planConfigured && state.snap?.quotaCalibration?.confidence !== 'calibrated') {
+    state.planPickerOpen = true;
+    draw();
+  }
   if (!opts.noAutoUpdate) {
     updater
       .checkAndAutoUpdate({ autoUpdate: true })
@@ -652,7 +701,7 @@ async function runInteractive(opts) {
       .catch(() => {});
   }
   pollTimer = setInterval(() => {
-    if (!state.pickerOpen) refresh(false);
+    if (!state.pickerOpen && !state.planPickerOpen) refresh(false);
   }, 1500);
 }
 
