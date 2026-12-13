@@ -23,17 +23,137 @@
 
 import {
   CATEGORIES,
+  computeBurnEta,
+  fmtCycleDate,
   fmtLimit,
   fmtPct,
+  fmtQuotaPct,
+  fmtResetCountdown,
   fmtResetShort,
+  fmtSignedPct,
   fmtTok,
   fmtUsd,
   fmtUsdSigned,
+  getActivePlan,
   quotaTone,
 } from './metrics.mjs';
 
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
 const SPARK_CHARS = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+const I18N = {
+  en: {
+    liveQuota: 'Live Quota',
+    effCache: 'Efficiency & Cache',
+    guidance: 'Guidance',
+    history: 'History',
+    recentHistory: 'Recent history:',
+    breakdown: 'Token Breakdown',
+    expand: 'expand',
+    collapse: 'collapse',
+    subRows: 'sub-rows',
+    details: 'Details',
+    secModels: 'Agent & model usage',
+    secCost: 'Total cost',
+    secCaveman: 'Caveman savings',
+    secTools: 'Tool calls',
+    secMcp: 'MCP tools',
+    secRules: 'Rules & memory',
+    secSkills: 'Skills',
+    secAgents: 'Agents & subagents',
+    secArtifacts: 'Artifacts',
+    secGrowth: 'Context growth',
+    kpiCache: 'Cache hit',
+    kpiLeft: 'Context left',
+    kpiEff: 'Efficiency',
+    kpiSaved: 'Cache saved',
+    allAccounts: 'All',
+    periodSession: 'Conv',
+    periodToday: 'Today',
+    period7d: '7d',
+    period30d: '30d',
+    periodAll: 'All',
+    quotaPlan: 'Quota plan',
+    paygApi: 'API (PAYG)',
+    topConvs: 'Top costly conversations',
+    byModel: 'By model',
+    qhTitle: 'Quota Efficiency',
+    qhWin7d: '7d',
+    qhWeekly: 'Weekly',
+    qh5h: '5-hour',
+    qhCurrCycle: 'Curr cycle',
+    qhEstFull: 'Est. 100%',
+    qhAvg: 'avg',
+    qhActive: 'now',
+    qhLow: 'low sample',
+    qhDown: 'less tok/1%',
+    qhUp: 'more tok/1%',
+    qhSame: 'on par',
+    qhGathering: 'gathering data',
+    qhEmpty: 'No quota history yet (records automatically on live quota checks).',
+    burnPrefix: '~',
+    noTurns: 'No recorded turns found for this conversation.',
+    noTurnsHint: 'Send a message in Antigravity CLI/App or pass --conv <id> / --list.',
+  },
+  tr: {
+    liveQuota: 'Canlı Kota',
+    effCache: 'Verimlilik & Önbellek',
+    guidance: 'Öneriler',
+    history: 'Geçmiş',
+    recentHistory: 'Son geçmiş:',
+    breakdown: 'Token Dağılımı',
+    expand: 'aç',
+    collapse: 'kapat',
+    subRows: 'alt satırlar',
+    details: 'Detaylar',
+    secModels: 'Ajan & model kullanımı',
+    secCost: 'Toplam maliyet',
+    secCaveman: 'Caveman tasarrufu',
+    secTools: 'Araç çağrıları',
+    secMcp: 'MCP araçları',
+    secRules: 'Kurallar & hafıza',
+    secSkills: 'Yetenekler',
+    secAgents: 'Ajanlar & alt ajanlar',
+    secArtifacts: 'Çıktılar',
+    secGrowth: 'Bağlam büyümesi',
+    kpiCache: 'Önbellek',
+    kpiLeft: 'Boş alan',
+    kpiEff: 'Verim',
+    kpiSaved: 'Önbellek tasarruf',
+    allAccounts: 'Tümü',
+    periodSession: 'Konuşma',
+    periodToday: 'Bugün',
+    period7d: '7g',
+    period30d: '30g',
+    periodAll: 'Tümü',
+    quotaPlan: 'Kota planı',
+    paygApi: 'API (PAYG)',
+    topConvs: 'En maliyetli konuşmalar',
+    byModel: 'Modele göre',
+    qhTitle: 'Kota Verimi',
+    qhWin7d: '7g',
+    qhWeekly: 'Haftalık',
+    qh5h: '5 saatlik',
+    qhCurrCycle: 'Aktif döngü',
+    qhEstFull: 'Tahm. %100',
+    qhAvg: 'ort',
+    qhActive: 'aktif',
+    qhLow: 'az veri',
+    qhDown: 'az tok/%1',
+    qhUp: 'fazla tok/%1',
+    qhSame: 'normal',
+    qhGathering: 'veri toplanıyor',
+    qhEmpty: 'Henüz kota geçmişi yok (canlı kota yenilendikçe otomatik kaydedilir).',
+    burnPrefix: '~',
+    noTurns: 'Bu konuşma için kayıtlı tur bulunamadı.',
+    noTurnsHint: 'Antigravity CLI/App içinde mesaj gönderin veya --conv <id> / --list kullanın.',
+  },
+};
+
+function makeT(lang) {
+  const dict = I18N[lang] || I18N.en;
+  return (k) => dict[k] ?? I18N.en[k] ?? k;
+}
 
 export function createStyler(enabled) {
   const wrap = (open, close = '\x1b[0m') => (s) => (enabled ? `${open}${s}${close}` : String(s));
@@ -161,51 +281,76 @@ function renderCellGrid(snap, S) {
   return lines;
 }
 
-function renderLiveQuotaSection(snap, width, S) {
+function renderLiveQuotaSection(snap, width, S, state, t) {
   const lq = snap?.liveQuota;
   const groups = Array.isArray(lq?.groups) ? lq.groups : [];
-  if (groups.length === 0) return [];
+  const isPaygActive = snap?.billing?.latestMode === 'payg';
+  const lang = state?.lang || 'en';
+  const wkLbl = t('qhWin7d');
+
+  if (groups.length === 0) {
+    if (!isPaygActive) return [];
+    const paygSessionUsd = Number(snap?.billing?.paygCostUsd) || 0;
+    const paygTotal30d = Number(snap?.totalCost?.payg?.last30Days?.totalCostUsd) || 0;
+    return [
+      hr(width, S, `${S.cyan('●')} ${S.bold('API · PAYG')}`),
+      `  ${S.cyan('PAYG')} ${S.gray(`${t('periodSession')} ${fmtUsd(paygSessionUsd)} · ${t('period30d')} ${fmtUsd(paygTotal30d)}`)}`,
+    ];
+  }
 
   const fetchedLabel = lq.fetchedAt
     ? new Date(lq.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : '';
+  const plan = getActivePlan(snap, state?.planMode, state?.customWeeklyUsd);
+  const planBadge = S.gray(` · ${plan.label} (${plan.tag})`);
   const lines = [
-    hr(width, S, `${S.green('●')} ${S.bold('Live Quota')}${fetchedLabel ? S.gray(` · ${fetchedLabel}`) : ''}`),
+    hr(width, S, `${S.green('●')} ${S.bold(t('liveQuota'))}${planBadge}${fetchedLabel ? S.gray(` · ${fetchedLabel}`) : ''}`),
   ];
 
-  const barW = width >= 72 ? 16 : 10;
+  const barW = width >= 82 ? 14 : 10;
   for (const g of groups) {
     const buckets = Array.isArray(g.buckets) ? g.buckets : [];
     const b5h = buckets.find((b) => b.window === '5h');
     const bW = buckets.find((b) => b.window === 'weekly');
-    const shortName = g.name.replace(/\s+models?$/i, '');
+    const shortName = g.name.replace(/\s+models?$/i, '').replace(/\s+and\s+/i, '/');
     const parts = [];
+    const metaParts = [];
 
     if (b5h) {
       const pct = Math.max(0, Math.min(100, Number(b5h.remainingPct) || 0));
       const tone = quotaTone(pct);
-      const reset = fmtResetShort(b5h.resetTime);
-      parts.push(
-        `5h ${progressBar(pct, barW, tone, S)} ${S.tone(tone, padLeft(`${pct.toFixed(0)}%`, 4))}` +
-        (reset && width >= 88 ? S.gray(` (${reset})`) : '')
-      );
+      const cd = fmtResetCountdown(b5h.resetTime, lang);
+      parts.push(`5h ${progressBar(pct, barW, tone, S)} ${S.tone(tone, padLeft(`${pct.toFixed(0)}%`, 4))}`);
+      metaParts.push(`5h ${cd}`);
     }
     if (bW) {
       const pct = Math.max(0, Math.min(100, Number(bW.remainingPct) || 0));
       const tone = quotaTone(pct);
-      parts.push(
-        `wk ${progressBar(pct, barW, tone, S)} ${S.tone(tone, padLeft(`${pct.toFixed(0)}%`, 4))}`
-      );
+      const cd = fmtResetCountdown(bW.resetTime, lang);
+      parts.push(`${wkLbl} ${progressBar(pct, barW, tone, S)} ${S.tone(tone, padLeft(`${pct.toFixed(0)}%`, 4))}`);
+      metaParts.push(`${wkLbl} ${cd}`);
     }
+
+    const eta5 = computeBurnEta(b5h, '5h', lang);
+    const etaW = computeBurnEta(bW, 'weekly', lang);
+    const burnWarn = eta5?.willDeplete
+      ? S.yellow(` ⚠ ${t('burnPrefix')}${eta5.label} (5h)`)
+      : etaW?.willDeplete
+        ? S.yellow(` ⚠ ${t('burnPrefix')}${etaW.label} (${wkLbl})`)
+        : '';
+
     if (parts.length > 0) {
-      const nameCol = padRight(truncateVisible(shortName, 18), 18);
+      const nameCol = padRight(truncateVisible(shortName, 14), 14);
       lines.push(`  ${S.bold(nameCol)} ${parts.join('  ')}`);
+      if (metaParts.length > 0 || burnWarn) {
+        lines.push(`  ${' '.repeat(14)} ${S.gray(`↻ ${metaParts.join(' · ')}`)}${burnWarn}`);
+      }
     }
   }
   return lines;
 }
 
-function renderKpiSection(snap, width, S) {
+function renderKpiSection(snap, width, S, t) {
   const cache = snap.cache || {};
   const usedPct = Number(snap.usedPercent) || 0;
   const eff = snap.efficiency;
@@ -232,10 +377,10 @@ function renderKpiSection(snap, width, S) {
     snap.cost?.totalUsd > 0 ? `vs ${fmtUsd(snap.cost.totalUsd)} spent` : 'prompt cache';
 
   const cards = [
-    { label: 'Cache hit', val: `${eff.lastHit}%`, sub: cacheSub, tone: cacheTone },
-    { label: 'Context left', val: fmtTok(snap.freeTokens), sub: headroomSub, tone: headroomTone },
-    { label: 'Efficiency', val: `${eff.score}/100`, sub: eff.scoreLabel, tone: eff.scoreTone },
-    { label: 'Cache saved', val: fmtUsd(eff.cacheSavedUsd), sub: savedSub, tone: 'good' },
+    { label: t('kpiCache'), val: `${eff.lastHit}%`, sub: cacheSub, tone: cacheTone },
+    { label: t('kpiLeft'), val: fmtTok(snap.freeTokens), sub: headroomSub, tone: headroomTone },
+    { label: t('kpiEff'), val: `${eff.score}/100`, sub: eff.scoreLabel, tone: eff.scoreTone },
+    { label: t('kpiSaved'), val: fmtUsd(eff.cacheSavedUsd), sub: savedSub, tone: 'good' },
   ];
 
   if (width >= 76) {
@@ -261,15 +406,15 @@ function renderKpiSection(snap, width, S) {
   return out;
 }
 
-function renderGuidanceSection(snap, width, S, showHistory) {
+function renderGuidanceSection(snap, width, S, showHistory, t) {
   const eff = snap.efficiency;
   const history = snap.guidanceHistory || [];
   if (!eff?.tips?.length && history.length === 0) return [];
 
   const lines = [];
   const primaryTone = eff.tips[0]?.tone || 'good';
-  const histTag = history.length > 0 ? S.gray(` [h] History · ${history.length}`) : '';
-  lines.push(hr(width, S, `${S.tone(primaryTone, '◆')} ${S.bold('Guidance')}${histTag}`));
+  const histTag = history.length > 0 ? S.gray(` [h] ${t('history')} · ${history.length}`) : '';
+  lines.push(hr(width, S, `${S.tone(primaryTone, '◆')} ${S.bold(t('guidance'))}${histTag}`));
 
   for (const tip of eff.tips || []) {
     const icon = tip.tone === 'bad' ? '✖' : tip.tone === 'warn' ? '▲' : '✔';
@@ -280,10 +425,10 @@ function renderGuidanceSection(snap, width, S, showHistory) {
   }
 
   if (showHistory && history.length > 0) {
-    lines.push(`  ${S.dim('Recent history:')}`);
+    lines.push(`  ${S.dim(t('recentHistory'))}`);
     for (const h of [...history].reverse().slice(0, 12)) {
-      const t = h.at ? new Date(h.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-      const right = S.gray(`${h.step ? `s${h.step}` : ''}${h.step && t ? ' · ' : ''}${t}`);
+      const tm = h.at ? new Date(h.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+      const right = S.gray(`${h.step ? `s${h.step}` : ''}${h.step && tm ? ' · ' : ''}${tm}`);
       const left = `    ${S.tone(h.tone || 'good', '•')} ${h.title}`;
       lines.push(rowSplit(left, right, width));
     }
@@ -291,11 +436,11 @@ function renderGuidanceSection(snap, width, S, showHistory) {
   return lines;
 }
 
-function renderCategoriesSection(snap, width, S, expandInline) {
+function renderCategoriesSection(snap, width, S, expandInline, t) {
   const limit = snap.contextLimit || 1048576;
   const cats = snap.categories || {};
   const lines = [
-    hr(width, S, `${S.bold('Token Breakdown')}${S.gray(` [e] ${expandInline ? 'collapse' : 'expand'} sub-rows`)}`),
+    hr(width, S, `${S.bold(t('breakdown'))}${S.gray(` [e] ${expandInline ? t('collapse') : t('expand')} ${t('subRows')}`)}`),
   ];
 
   const sortedCats = CATEGORIES
@@ -361,7 +506,91 @@ function sectionHeader(keyNum, title, badge, isOpen, width, S) {
   return rowSplit(left, badge, width);
 }
 
-function renderDrillDownSections(snap, width, S, state) {
+function renderQuotaHistoryBlock(snap, width, S, state, t) {
+  const qh = snap?.quotaHistory;
+  if (!qh) return [];
+  const groupKind = state.qhGroup === '3p' ? '3p' : 'gemini';
+  const winKind = state.qhWindow === '5h' ? '5h' : 'weekly';
+  const series = qh[groupKind]?.[winKind];
+  const cycles = Array.isArray(series?.cycles) ? series.cycles : [];
+  const curr = series?.current || null;
+
+  const tab = (activeVal, id, label) =>
+    activeVal === id
+      ? (S.enabled ? S.inverse(` ${label} `) : `[${label}]`)
+      : S.gray(` ${label} `);
+  const fmtRoundUsd = (v) => {
+    if (v == null || !Number.isFinite(v)) return '—';
+    return v >= 10 ? `$${Math.round(v)}` : fmtUsd(v);
+  };
+
+  const lines = [];
+  const hdrLeft = `  ${S.bold(t('qhTitle'))} ${S.gray(`(${winKind === 'weekly' ? t('qhWeekly') : t('qh5h')} · Tok/1%)`)}`;
+  const hdrRight = `${S.gray('[t]')} ${tab(groupKind, 'gemini', 'Gem')}${tab(groupKind, '3p', '3P')} ${S.gray('[w]')} ${tab(winKind, 'weekly', t('qhWin7d'))}${tab(winKind, '5h', '5h')}`;
+  lines.push('', rowSplit(hdrLeft, hdrRight, width));
+
+  if (!curr || cycles.length === 0) {
+    lines.push(`    ${S.gray(t('qhEmpty'))}`);
+    return lines;
+  }
+
+  const trendText = (trend, delta) => {
+    if (trend === 'down') return S.red(`↓ ${fmtSignedPct(delta)} ${t('qhDown')}`);
+    if (trend === 'up') return S.green(`↑ ${fmtSignedPct(delta)} ${t('qhUp')}`);
+    if (trend === 'same') return S.gray(`≈ ${t('qhSame')} (${fmtSignedPct(delta)})`);
+    return S.gray(t('qhGathering'));
+  };
+
+  const lowTag = curr.lowSample ? S.yellow(` [${t('qhLow')}]`) : '';
+  const currTokRate = curr.tokensPerPct != null ? `${fmtTok(curr.tokensPerPct)}/1%` : '—';
+  const baseTokRate = series.baselineAvgTokensPerPct != null ? `${fmtTok(series.baselineAvgTokensPerPct)}/1%` : '—';
+  const currUsdFull = curr.estFullUsd != null ? fmtRoundUsd(curr.estFullUsd) : '—';
+  const baseUsdFull = series.baselineAvgEstFullUsd != null ? fmtRoundUsd(series.baselineAvgEstFullUsd) : '—';
+
+  lines.push(`    ${trendText(series.trend, series.vsBaselineTokensPct)}${lowTag}`);
+  lines.push(
+    rowSplit(
+      `    ${S.gray(t('qhCurrCycle'))} ${S.bold(currTokRate)} ${S.gray(`(${t('qhAvg')} ${baseTokRate})`)}`,
+      `${S.gray(t('qhEstFull'))} ${S.bold(currUsdFull)} ${S.gray(`(${t('qhAvg')} ${baseUsdFull})`)}`,
+      width
+    )
+  );
+
+  // Sparkline of tokensPerPct
+  const pts = [...cycles].reverse().filter((c) => c.tokensPerPct != null && c.tokensPerPct > 0);
+  if (pts.length >= 2) {
+    const vals = pts.map((p) => p.tokensPerPct);
+    const maxV = Math.max(...vals, series.baselineAvgTokensPerPct || 0);
+    const minV = Math.min(...vals, series.baselineAvgTokensPerPct || maxV);
+    const span = Math.max(1, maxV - minV);
+    const spark = pts
+      .slice(-Math.max(8, Math.min(32, width - 20)))
+      .map((p) => {
+        const idx = Math.min(SPARK_CHARS.length - 1, Math.max(0, Math.round(((p.tokensPerPct - minV) / span) * (SPARK_CHARS.length - 1))));
+        return p.lowSample ? S.gray(SPARK_CHARS[idx]) : S.cyan(SPARK_CHARS[idx]);
+      })
+      .join('');
+    lines.push(`    ${spark}  ${S.gray(`${pts.length} cycles`)}`);
+  }
+
+  // Recent cycles table (up to 6)
+  for (const [idx, c] of cycles.slice(0, 6).entries()) {
+    const dateStr = fmtCycleDate(c.cycleStartMs, c.cycleEndMs, winKind);
+    const nowTag = idx === 0 ? S.green(` ${t('qhActive')}`) : '';
+    const dStr = c.lowSample
+      ? S.gray('low')
+      : c.deltaTokensPct != null
+        ? (c.deltaTokensPct <= -5 ? S.red(fmtSignedPct(c.deltaTokensPct)) : c.deltaTokensPct >= 5 ? S.green(fmtSignedPct(c.deltaTokensPct)) : S.gray(fmtSignedPct(c.deltaTokensPct)))
+        : S.gray('—');
+    const left = `    ${padRight(dateStr, 13)}${nowTag}`;
+    const right = `${padLeft(`${c.usedPct.toFixed(1)}%`, 5)}  ${padLeft(fmtTok(c.totalTokens), 6)}  ${padLeft(c.tokensPerPct != null ? fmtTok(c.tokensPerPct) : '—', 6)}/1%  ${padLeft(fmtRoundUsd(c.estFullUsd), 5)}  ${padLeft(dStr, 6)}`;
+    lines.push(rowSplit(left, right, width));
+  }
+
+  return lines;
+}
+
+function renderDrillDownSections(snap, width, S, state, t) {
   const d = snap.details || {};
   const open = state.openSections;
   const lines = [];
@@ -373,7 +602,7 @@ function renderDrillDownSections(snap, width, S, state) {
     const totalTurns = modelUsage.reduce((acc, m) => acc + (m.turns || 0), 0);
     const sessionCost = Number(snap.cost?.totalUsd) || modelUsage.reduce((acc, m) => acc + (m.costUsd || 0), 0);
     const badge = `${modelUsage.length} ${modelUsage.length === 1 ? 'model' : 'models'} · ${totalTurns}t · ${S.green(fmtUsd(sessionCost))}`;
-    lines.push(sectionHeader('1', 'Agent & model usage', badge, isOpen, width, S));
+    lines.push(sectionHeader('1', t('secModels'), badge, isOpen, width, S));
     if (isOpen) {
       const barW = Math.min(24, Math.max(10, Math.floor(width / 4)));
       for (const m of modelUsage) {
@@ -390,7 +619,7 @@ function renderDrillDownSections(snap, width, S, state) {
     }
   }
 
-  // [2] Total cost (Quota plan vs API PAYG · This conv / 30 days / All time)
+  // [2] Total cost (Quota plan vs API PAYG · Conv / Today / 7d / 30d / All · $ / % · Top Convs · Quota Efficiency)
   const tc = snap.totalCost;
   const paygTc = tc?.payg || null;
   const activeBilling = state.costBilling === 'quota' || state.costBilling === 'payg'
@@ -409,18 +638,53 @@ function renderDrillDownSections(snap, width, S, state) {
 
   if (hasAny) {
     const isOpen = open.has('2');
+    const plan = getActivePlan(snap, state.planMode, state.customWeeklyUsd);
     const sourceTc = isPayg ? paygTc : tc;
     const allTime = sourceTc?.allTime || sourceTc || sessionSum;
+    const todaySum = sourceTc?.today || null;
+    const last7 = sourceTc?.last7Days || null;
     const last30 = sourceTc?.last30Days || null;
     const activeRange =
-      state.costRange === 'all' ? 'all' : state.costRange === '30d' && last30 ? '30d' : 'session';
-    const active = activeRange === 'all' ? allTime : activeRange === '30d' ? last30 : sessionSum;
+      state.costRange === 'all'
+        ? 'all'
+        : state.costRange === '30d' && last30
+          ? '30d'
+          : state.costRange === '7d' && last7
+            ? '7d'
+            : state.costRange === 'today' && todaySum
+              ? 'today'
+              : 'session';
+    const active =
+      activeRange === 'all'
+        ? allTime
+        : activeRange === '30d'
+          ? last30
+          : activeRange === '7d'
+            ? last7
+            : activeRange === 'today'
+              ? todaySum
+              : sessionSum;
 
-    const modeTag = isPayg ? S.cyan('API') : S.gray('Quota');
+    const isQuotaUnit = !isPayg && state.costUnit === 'quota';
+    const wkUnit = t('qhWin7d');
+    const fmtCostOrQuota = (usd) => {
+      if (!isQuotaUnit) return fmtUsd(usd);
+      return activeRange === 'session' || activeRange === 'today'
+        ? `~${fmtQuotaPct(usd, plan.fiveHourUsd, '5h')}`
+        : `~${fmtQuotaPct(usd, plan.weeklyUsd, wkUnit)}`;
+    };
+    const fmtAltUnit = (usd) => {
+      if (isQuotaUnit) return fmtUsd(usd);
+      return activeRange === 'session' || activeRange === 'today'
+        ? `~${fmtQuotaPct(usd, plan.fiveHourUsd, '5h')}`
+        : `~${fmtQuotaPct(usd, plan.weeklyUsd, wkUnit)}`;
+    };
+
+    const modeTag = isPayg ? S.cyan('API') : S.gray(`${plan.label}·${isQuotaUnit ? '%' : '$'}`);
     const badge = last30
-      ? `${modeTag} · Conv ${S.green(fmtUsd(sessionSum.totalCostUsd))} · 30d ${S.green(fmtUsd(last30.totalCostUsd))}`
-      : `${modeTag} · Conv ${S.green(fmtUsd(sessionSum.totalCostUsd))} · All ${S.green(fmtUsd(allTime.totalCostUsd))}`;
-    lines.push(sectionHeader('2', 'Total cost', badge, isOpen, width, S));
+      ? `${modeTag} · ${t('periodSession')} ${S.green(fmtCostOrQuota(sessionSum.totalCostUsd))} · ${t('period30d')} ${S.green(fmtCostOrQuota(last30.totalCostUsd))}`
+      : `${modeTag} · ${t('periodSession')} ${S.green(fmtCostOrQuota(sessionSum.totalCostUsd))} · ${t('periodAll')} ${S.green(fmtCostOrQuota(allTime.totalCostUsd))}`;
+    lines.push(sectionHeader('2', t('secCost'), badge, isOpen, width, S));
 
     if (isOpen) {
       const tab = (activeVal, id, label) =>
@@ -428,9 +692,15 @@ function renderDrillDownSections(snap, width, S, state) {
           ? (S.enabled ? S.inverse(` ${label} `) : `[${label}]`)
           : S.gray(` ${label} `);
       const paygAllUsd = Number(paygTc?.totalCostUsd) || paygSessionSum.totalCostUsd || 0;
-      const paygLbl = paygAllUsd > 0 ? `API (PAYG) ${fmtUsd(paygAllUsd)}` : 'API (PAYG)';
-      lines.push(`  Source [b]: ${tab(activeBilling, 'quota', 'Quota plan')} ${tab(activeBilling, 'payg', paygLbl)}`);
-      lines.push(`  Period [p]: ${tab(activeRange, 'session', 'This conv')} ${tab(activeRange, '30d', '30 days')} ${tab(activeRange, 'all', 'All time')}`);
+      const paygLbl = paygAllUsd > 0 ? `${t('paygApi')} ${fmtUsd(paygAllUsd)}` : t('paygApi');
+      lines.push(`  [b] ${tab(activeBilling, 'quota', t('quotaPlan'))} ${tab(activeBilling, 'payg', paygLbl)}  ${S.gray(`[$] ${isQuotaUnit ? '%' : '$'} · [P] ${plan.label}`)}`);
+      lines.push(
+        `  [p] ${tab(activeRange, 'session', t('periodSession'))}` +
+        `${todaySum ? tab(activeRange, 'today', t('periodToday')) : ''}` +
+        `${last7 ? tab(activeRange, '7d', t('period7d')) : ''}` +
+        `${last30 ? tab(activeRange, '30d', t('period30d')) : ''}` +
+        `${tab(activeRange, 'all', t('periodAll'))}`
+      );
 
       const periodPrompt = (active.inputTokens || 0) + (active.cachedTokens || 0);
       const cachePct = typeof active.cacheHitRatio === 'number'
@@ -441,9 +711,14 @@ function renderDrillDownSections(snap, width, S, state) {
       const metaParts = [];
       if (activeRange !== 'session') metaParts.push(`${active.sessionCount}s`);
       metaParts.push(`${active.totalTurns}t`, `${cachePct}% cache`);
-      if (activeRange === '30d') metaParts.push(`${fmtUsd((active.totalCostUsd || 0) / 30)}/d`);
+      if (activeRange === '30d' || activeRange === '7d') {
+        const days = activeRange === '7d' ? 7 : 30;
+        metaParts.push(`${fmtCostOrQuota((active.totalCostUsd || 0) / days)}/d`);
+      }
 
-      lines.push(rowSplit(`  ${S.bold(S.green(fmtUsd(active.totalCostUsd)))}`, S.gray(metaParts.join(' · ')), width));
+      const heroPrimary = S.bold(S.green(fmtCostOrQuota(active.totalCostUsd)));
+      const heroAlt = !isPayg ? S.gray(` (${fmtAltUnit(active.totalCostUsd)})`) : '';
+      lines.push(rowSplit(`  ${heroPrimary}${heroAlt}`, S.gray(metaParts.join(' · ')), width));
       lines.push(
         rowSplit(
           `  ${S.gray('Tokens')}`,
@@ -459,26 +734,48 @@ function renderDrillDownSections(snap, width, S, state) {
         )
       );
       if ((active.cavemanSavedUsd || 0) > 0 || (active.cavemanSavedTokens || 0) > 0) {
+        const cmVal = fmtCostOrQuota(active.cavemanSavedUsd || 0);
         lines.push(
           rowSplit(
-            `  ${S.gray('Caveman savings')} ${S.yellow(`~${fmtTok(active.cavemanSavedTokens || 0)} tok`)}`,
-            S.yellow(`~${fmtUsd(active.cavemanSavedUsd || 0)}`),
+            `  ${S.gray(t('secCaveman'))} ${S.yellow(`~${fmtTok(active.cavemanSavedTokens || 0)} tok`)}`,
+            S.yellow(cmVal.startsWith('~') ? cmVal : `~${cmVal}`),
             width
           )
         );
       }
       if (active.byModel?.length) {
-        const pLabel = activeRange === 'session' ? 'this conv' : activeRange === '30d' ? 'last 30 days' : 'all time';
-        lines.push(`  ${S.dim(`By model (${pLabel}):`)}`);
+        const pLabel = activeRange === 'session' ? t('periodSession') : activeRange === 'today' ? t('periodToday') : activeRange === '7d' ? t('period7d') : activeRange === '30d' ? t('period30d') : t('periodAll');
+        lines.push(`  ${S.dim(`${t('byModel')} (${pLabel}):`)}`);
         for (const m of active.byModel) {
           lines.push(
             rowSplit(
               `    ${m.label} ${S.gray(`(${m.turns}t)`)}`,
-              `${fmtTok(m.totalTokens)}  ${S.green(fmtUsd(m.costUsd))}`,
+              `${fmtTok(m.totalTokens)}  ${S.green(fmtCostOrQuota(m.costUsd))}`,
               width
             )
           );
         }
+      }
+      const topConvs = activeRange !== 'session' && Array.isArray(active.topConversations) ? active.topConversations : [];
+      if (topConvs.length > 0) {
+        lines.push(`  ${S.dim(`${t('topConvs')}:`)}`);
+        for (const c of topConvs.slice(0, 5)) {
+          const dt = c.lastStepAt
+            ? new Date(c.lastStepAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+            : '';
+          const shortId = String(c.id || '').slice(0, 8);
+          const lbl = c.primaryModel ? `${shortId} · ${c.primaryModel}` : shortId;
+          lines.push(
+            rowSplit(
+              `    ${lbl}${dt ? S.gray(` [${dt}]`) : ''}`,
+              `${S.gray(`${c.turns}t · ${fmtTok(c.totalTokens)}`)}  ${S.green(fmtCostOrQuota(c.costUsd))}`,
+              width
+            )
+          );
+        }
+      }
+      if (!isPayg) {
+        lines.push(...renderQuotaHistoryBlock(snap, width, S, state, t));
       }
     }
   }
@@ -491,7 +788,7 @@ function renderDrillDownSections(snap, width, S, state) {
     const badge = cm.active
       ? `~${fmtTok(cm.grossSavedTokens)} saved${usd.grossSavedUsd > 0 ? ` · ${S.green(`~${fmtUsd(usd.grossSavedUsd)}`)}` : ''}`
       : S.gray('off');
-    lines.push(sectionHeader('3', 'Caveman savings', badge, isOpen, width, S));
+    lines.push(sectionHeader('3', t('secCaveman'), badge, isOpen, width, S));
     if (isOpen) {
       const netSign = cm.netSavedTokens >= 0 ? '+' : '-';
       const netAbs = Math.abs(cm.netSavedTokens || 0);
@@ -538,7 +835,7 @@ function renderDrillDownSections(snap, width, S, state) {
   const toolsCount = d.totalToolCalls || d.heavyToolCalls?.length || 0;
   if (toolsCount > 0) {
     const isOpen = open.has('4');
-    lines.push(sectionHeader('4', 'Tool calls', `${toolsCount}`, isOpen, width, S));
+    lines.push(sectionHeader('4', t('secTools'), `${toolsCount}`, isOpen, width, S));
     if (isOpen) {
       for (const t of (d.heavyToolCalls || []).slice(0, 15)) {
         lines.push(rowSplit(`  ${t.label} ${S.gray(`(step ${t.stepIndex})`)}`, S.bold(fmtTok(t.tokens)), width));
@@ -549,7 +846,7 @@ function renderDrillDownSections(snap, width, S, state) {
   // [5] MCP tools
   if (d.mcpServers?.length > 0) {
     const isOpen = open.has('5');
-    lines.push(sectionHeader('5', 'MCP tools', `${d.totalMcpTools} tools · ${d.mcpServers.length} srv`, isOpen, width, S));
+    lines.push(sectionHeader('5', t('secMcp'), `${d.totalMcpTools} tools · ${d.mcpServers.length} srv`, isOpen, width, S));
     if (isOpen) {
       for (const srv of d.mcpServers) {
         const st = srv.disabled ? S.yellow('disabled') : S.gray(`${srv.toolCount} tools`);
@@ -568,7 +865,7 @@ function renderDrillDownSections(snap, width, S, state) {
   // [6] Rules & memory
   if (d.rules?.length > 0) {
     const isOpen = open.has('6');
-    lines.push(sectionHeader('6', 'Rules & memory', `${d.rules.length}`, isOpen, width, S));
+    lines.push(sectionHeader('6', t('secRules'), `${d.rules.length}`, isOpen, width, S));
     if (isOpen) {
       for (const r of d.rules) {
         const active = r.loaded ? S.green(' [active]') : '';
@@ -580,7 +877,7 @@ function renderDrillDownSections(snap, width, S, state) {
   // [7] Skills
   if (d.skills?.length > 0) {
     const isOpen = open.has('7');
-    lines.push(sectionHeader('7', 'Skills', `${d.skills.length}`, isOpen, width, S));
+    lines.push(sectionHeader('7', t('secSkills'), `${d.skills.length}`, isOpen, width, S));
     if (isOpen) {
       const sorted = [...d.skills].sort(
         (a, b) => Number(b.loaded) - Number(a.loaded) || b.bodyTokens - a.bodyTokens
@@ -602,7 +899,7 @@ function renderDrillDownSections(snap, width, S, state) {
   const agentsTotal = (d.spawnedSubagents?.length || 0) + (d.customAgents?.length || 0);
   if (agentsTotal > 0) {
     const isOpen = open.has('8');
-    lines.push(sectionHeader('8', 'Agents & subagents', `${agentsTotal}`, isOpen, width, S));
+    lines.push(sectionHeader('8', t('secAgents'), `${agentsTotal}`, isOpen, width, S));
     if (isOpen) {
       for (const sub of d.spawnedSubagents || []) {
         const stats = sub.stats ? `${sub.stats.steps} steps · ${fmtTok(sub.stats.promptTokens)}` : 'spawned';
@@ -624,7 +921,7 @@ function renderDrillDownSections(snap, width, S, state) {
   // [9] Artifacts
   if (d.artifacts?.length > 0) {
     const isOpen = open.has('9');
-    lines.push(sectionHeader('9', 'Artifacts', `${d.artifacts.length}`, isOpen, width, S));
+    lines.push(sectionHeader('9', t('secArtifacts'), `${d.artifacts.length}`, isOpen, width, S));
     if (isOpen) {
       for (const a of d.artifacts) {
         lines.push(rowSplit(`  ${a.name}`, fmtTok(a.tokens), width));
@@ -636,7 +933,7 @@ function renderDrillDownSections(snap, width, S, state) {
   const turns = d.turnsHistory || [];
   if (turns.length > 0) {
     const isOpen = open.has('0');
-    lines.push(sectionHeader('0', 'Context growth', `${turns.length} ${turns.length === 1 ? 'turn' : 'turns'}`, isOpen, width, S));
+    lines.push(sectionHeader('0', t('secGrowth'), `${turns.length} ${turns.length === 1 ? 'turn' : 'turns'}`, isOpen, width, S));
     if (isOpen) {
       const maxPrompt = Math.max(1, ...turns.map((t) => t.promptTokens));
       const spark = turns
@@ -671,17 +968,25 @@ export function renderFullLines(snap, options = {}) {
   const state = {
     viewMode: options.viewMode === 'grid' ? 'grid' : 'bar',
     costRange: options.costRange || 'session',
+    costBilling: options.costBilling || 'auto',
+    costUnit: options.costUnit === 'quota' ? 'quota' : 'usd',
+    planMode: options.planMode || 'auto',
+    customWeeklyUsd: Number(options.customWeeklyUsd) || 100,
+    qhGroup: options.qhGroup === '3p' ? '3p' : 'gemini',
+    qhWindow: options.qhWindow === '5h' ? '5h' : 'weekly',
+    lang: options.lang === 'tr' ? 'tr' : 'en',
     expandInline: Boolean(options.expandInline),
     showHistory: Boolean(options.showHistory),
     openSections: options.openSections instanceof Set ? options.openSections : new Set(['1']),
   };
+  const t = makeT(state.lang);
 
   if (!snap || !snap.found) {
     return [
       hr(width, S, S.bold('AGY Context TUI')),
       '',
-      `  ${S.yellow('No recorded turns found for this conversation.')}`,
-      `  ${S.gray('Send a message in Antigravity CLI/App or pass --conv <id> / --list.')}`,
+      `  ${S.yellow(t('noTurns'))}`,
+      `  ${S.gray(t('noTurnsHint'))}`,
       '',
     ];
   }
@@ -690,13 +995,20 @@ export function renderFullLines(snap, options = {}) {
   const srcBadge = snap.source === 'cli' ? S.cyan('[CLI]') : S.magenta('[APP]');
   const convShort = String(snap.conversationId || '').slice(0, 8);
   const modelName = snap.model?.label || snap.model?.id || 'Active model';
+  const selAcct = snap.selectedAccount && snap.selectedAccount !== 'all' ? snap.selectedAccount : 'all';
+  const acctLabel = selAcct === 'all'
+    ? t('allAccounts')
+    : (selAcct.includes('@') ? selAcct.split('@')[0] : selAcct);
+  const acctBadge = (snap.accounts?.length > 0 || selAcct !== 'all')
+    ? ` ${S.gray(`[A:${acctLabel}]`)}`
+    : '';
   const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
   // Header
   lines.push(
     rowSplit(
-      `${S.bold('AGY Context')} ${srcBadge} ${S.gray(convShort)} · ${S.white(modelName)}`,
-      S.gray(nowStr),
+      `${S.bold('AGY Context')} ${srcBadge} ${S.gray(convShort)} · ${S.white(modelName)}${acctBadge}`,
+      S.gray(`${state.lang.toUpperCase()} · ${nowStr}`),
       width
     )
   );
@@ -747,27 +1059,27 @@ export function renderFullLines(snap, options = {}) {
   }
 
   // Live Quota
-  const lqLines = renderLiveQuotaSection(snap, width, S);
+  const lqLines = renderLiveQuotaSection(snap, width, S, state, t);
   if (lqLines.length > 0) {
     lines.push('', ...lqLines);
   }
 
   // 4 KPI Cards
-  lines.push('', hr(width, S, S.bold('Efficiency & Cache')), ...renderKpiSection(snap, width, S));
+  lines.push('', hr(width, S, S.bold(t('effCache'))), ...renderKpiSection(snap, width, S, t));
 
   // Guidance + History
-  const gLines = renderGuidanceSection(snap, width, S, state.showHistory);
+  const gLines = renderGuidanceSection(snap, width, S, state.showHistory, t);
   if (gLines.length > 0) {
     lines.push('', ...gLines);
   }
 
   // Category Breakdown
-  lines.push('', ...renderCategoriesSection(snap, width, S, state.expandInline));
+  lines.push('', ...renderCategoriesSection(snap, width, S, state.expandInline, t));
 
   // Drill-down sections
-  const ddLines = renderDrillDownSections(snap, width, S, state);
+  const ddLines = renderDrillDownSections(snap, width, S, state, t);
   if (ddLines.length > 0) {
-    lines.push('', hr(width, S, `${S.bold('Details')} ${S.gray('[1-9,0] toggle · [a] all')}`), ...ddLines);
+    lines.push('', hr(width, S, `${S.bold(t('details'))} ${S.gray('[1-9,0] toggle · [a] all')}`), ...ddLines);
   }
 
   return lines;
@@ -828,7 +1140,10 @@ export function renderCompactLines(snap, options = {}) {
       const segs = [];
       if (b5h) segs.push(`5h:${Number(b5h.remainingPct || 0).toFixed(0)}%`);
       if (bW) segs.push(`wk:${Number(bW.remainingPct || 0).toFixed(0)}%`);
-      return `${name} (${segs.join(' ')})`;
+      const eta5 = computeBurnEta(b5h, '5h', options.lang || 'en');
+      const etaW = computeBurnEta(bW, 'weekly', options.lang || 'en');
+      const warn = eta5?.willDeplete ? S.yellow(` ~${eta5.label}`) : etaW?.willDeplete ? S.yellow(` ~${etaW.label}`) : '';
+      return `${name} (${segs.join(' ')})${warn}`;
     });
     lines.push(`  ${S.green('●')} Live quota: ${qParts.join('  |  ')}`);
   }
@@ -924,7 +1239,7 @@ export function renderStatusLine(snap, options = {}) {
     ['messages', 'Msgs'],
     ['agentResponses', 'Agent'],
     ['mcpTools', 'MCP'],
-    ['rulesMemory', 'Rules'],
+    ['rulesFiles', 'Rules'],
   ];
   const topCats = catShorts
     .map(([k, label]) => ({ label, v: Number(snap.categories?.[k] || 0) }))
