@@ -157,6 +157,7 @@ export class CostStore {
       `);
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_quota_cycles_account ON quota_cycles (account_id, group_kind, window_kind, cycle_end_ms DESC)');
+    this._cleanupQuotaCycles();
 
     // Migrate session_models to composite PK (conversation_id, model_id, billing_mode) while preserving history
     const modelCols = new Set(this.db.prepare('PRAGMA table_info(session_models)').all().map((r) => r.name));
@@ -460,13 +461,13 @@ export class CostStore {
         cycle_end_ms = excluded.cycle_end_ms,
         used_pct = excluded.used_pct,
         remaining_pct = excluded.remaining_pct,
-        input_tokens = excluded.input_tokens,
-        cached_tokens = excluded.cached_tokens,
-        output_tokens = excluded.output_tokens,
-        total_tokens = excluded.total_tokens,
-        billed_tokens = excluded.billed_tokens,
-        cost_usd = excluded.cost_usd,
-        turns = excluded.turns,
+        input_tokens = CASE WHEN excluded.total_tokens >= quota_cycles.total_tokens THEN excluded.input_tokens ELSE quota_cycles.input_tokens END,
+        cached_tokens = CASE WHEN excluded.total_tokens >= quota_cycles.total_tokens THEN excluded.cached_tokens ELSE quota_cycles.cached_tokens END,
+        output_tokens = CASE WHEN excluded.total_tokens >= quota_cycles.total_tokens THEN excluded.output_tokens ELSE quota_cycles.output_tokens END,
+        total_tokens = MAX(quota_cycles.total_tokens, excluded.total_tokens),
+        billed_tokens = CASE WHEN excluded.total_tokens >= quota_cycles.total_tokens THEN excluded.billed_tokens ELSE quota_cycles.billed_tokens END,
+        cost_usd = CASE WHEN excluded.total_tokens >= quota_cycles.total_tokens THEN excluded.cost_usd ELSE quota_cycles.cost_usd END,
+        turns = CASE WHEN excluded.total_tokens >= quota_cycles.total_tokens THEN excluded.turns ELSE quota_cycles.turns END,
         samples = quota_cycles.samples + 1,
         updated_at = excluded.updated_at
     `);
@@ -477,6 +478,80 @@ export class CostStore {
       ORDER BY cycle_end_ms DESC
       LIMIT ?
     `);
+  }
+
+  _cleanupQuotaCycles() {
+    try {
+      // 1. Remove idle 0% / 0-token rows caused by sliding resetTime before a cycle starts
+      this.db.exec('DELETE FROM quota_cycles WHERE used_pct <= 0 AND total_tokens <= 0');
+
+      // 2. Deduplicate legacy account_id='' rows when a named account row exists for the same cycle
+      const legacyDupes = this.db.prepare(`
+        SELECT l.*
+        FROM quota_cycles l
+        WHERE l.account_id = ''
+          AND EXISTS (
+            SELECT 1 FROM quota_cycles n
+            WHERE n.account_id != ''
+              AND n.group_kind = l.group_kind
+              AND n.window_kind = l.window_kind
+              AND n.cycle_key = l.cycle_key
+          )
+      `).all();
+
+      if (legacyDupes.length > 0) {
+        const findNamed = this.db.prepare(`
+          SELECT * FROM quota_cycles
+          WHERE account_id != '' AND group_kind = ? AND window_kind = ? AND cycle_key = ?
+          ORDER BY updated_at DESC
+          LIMIT 1
+        `);
+        const updateNamed = this.db.prepare(`
+          UPDATE quota_cycles
+          SET used_pct = ?, remaining_pct = ?,
+              input_tokens = ?, cached_tokens = ?, output_tokens = ?,
+              total_tokens = ?, billed_tokens = ?, cost_usd = ?, turns = ?,
+              samples = ?, first_seen_at = ?
+          WHERE account_id = ? AND group_kind = ? AND window_kind = ? AND cycle_key = ?
+        `);
+        const deleteLegacy = this.db.prepare(`
+          DELETE FROM quota_cycles
+          WHERE account_id = '' AND group_kind = ? AND window_kind = ? AND cycle_key = ?
+        `);
+
+        this.db.exec('BEGIN IMMEDIATE');
+        try {
+          for (const l of legacyDupes) {
+            const n = findNamed.get(l.group_kind, l.window_kind, l.cycle_key);
+            if (n) {
+              const useLegacyUsage = (Number(l.total_tokens) || 0) > (Number(n.total_tokens) || 0);
+              updateNamed.run(
+                Math.max(Number(n.used_pct) || 0, Number(l.used_pct) || 0),
+                Math.min(Number(n.remaining_pct) || 100, Number(l.remaining_pct) || 100),
+                useLegacyUsage ? l.input_tokens : n.input_tokens,
+                useLegacyUsage ? l.cached_tokens : n.cached_tokens,
+                useLegacyUsage ? l.output_tokens : n.output_tokens,
+                useLegacyUsage ? l.total_tokens : n.total_tokens,
+                useLegacyUsage ? l.billed_tokens : n.billed_tokens,
+                useLegacyUsage ? l.cost_usd : n.cost_usd,
+                useLegacyUsage ? l.turns : n.turns,
+                (Number(n.samples) || 0) + (Number(l.samples) || 0),
+                Math.min(Number(n.first_seen_at) || Date.now(), Number(l.first_seen_at) || Date.now()),
+                n.account_id,
+                n.group_kind,
+                n.window_kind,
+                n.cycle_key
+              );
+              deleteLegacy.run(l.group_kind, l.window_kind, l.cycle_key);
+            }
+          }
+          this.db.exec('COMMIT');
+        } catch (err) {
+          try { this.db.exec('ROLLBACK'); } catch {}
+          throw err;
+        }
+      }
+    } catch {}
   }
 
   _normalizeAccountFilter(accountId) {
@@ -839,6 +914,10 @@ export class CostStore {
         );
         const remainingPct = Number((rem * 100).toFixed(2));
         const usedPct = Number(((1 - rem) * 100).toFixed(2));
+
+        // Skip idle 0% windows: before any usage occurs, resetTime slides forward
+        // with the clock (now + windowMs), creating duplicate 0% rows.
+        if (usedPct <= 0 && usage.totalTokens <= 0) continue;
 
         this._stmtUpsertQuotaCycle.run(
           acct,

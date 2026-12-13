@@ -194,6 +194,14 @@ button { cursor: pointer; }
   background: var(--tone-good);
   flex-shrink: 0;
 }
+.lq-ver {
+  font-size: 10px;
+  line-height: 1;
+  color: var(--cx-fg-3);
+  margin-right: 2px;
+  white-space: nowrap;
+  user-select: none;
+}
 .lq-font-btn {
   display: inline-flex;
   align-items: center;

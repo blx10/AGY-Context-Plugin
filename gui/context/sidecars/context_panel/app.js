@@ -676,6 +676,7 @@
 
     const fontUpDisabled = state.fontScale >= MAX_FONT_SCALE ? ' disabled' : '';
     const fontResetDisabled = state.fontScale <= 1 ? ' disabled' : '';
+    const pluginVersion = String(snap?.pluginVersion || state.updateState?.currentVersion || '').trim();
 
     strip.classList.remove('hidden');
     strip.innerHTML = `
@@ -693,6 +694,7 @@
           ${fetchedLabel ? `<span class="lq-time mono">${esc(fetchedLabel)}</span>` : ''}
         </div>
         <div class="lq-top-right">
+          ${pluginVersion ? `<span class="lq-ver mono" title="AGY Context Plugin v${esc(pluginVersion)}">v${esc(pluginVersion)}</span>` : ''}
           <button type="button" id="font-scale-up-btn" class="lq-font-btn is-bold" title="Yazı boyutunu 1.5× büyüt" aria-label="Yazı boyutunu büyüt"${fontUpDisabled}>A</button>
           <button type="button" id="font-scale-reset-btn" class="lq-font-btn is-normal" title="Yazı boyutunu sıfırla" aria-label="Yazı boyutunu sıfırla"${fontResetDisabled}>A</button>
           <button type="button" class="lq-refresh-btn" data-refresh-live-quota title="Refresh live quota from agy usage">↻</button>

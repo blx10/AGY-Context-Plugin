@@ -458,6 +458,7 @@ app.api(
 
     return {
       ...snap,
+      pluginVersion: updater.getState().currentVersion || '',
       activeAccount,
       selectedAccount,
       accounts,
@@ -485,6 +486,7 @@ app.api(
     const accounts = costStore.listAccounts();
     return {
       ok: Boolean(liveQuota),
+      pluginVersion: updater.getState().currentVersion || '',
       activeAccount,
       selectedAccount,
       accounts,
