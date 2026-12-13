@@ -698,6 +698,34 @@ export function computeEfficiencyAndGuidance(snap) {
 // Persistent Guidance History (per conversation, disk-backed)
 // ---------------------------------------------------------------------------
 
+function tuiSettingsFile() {
+  return join(getSidecarDataDir(), 'tui_settings.json');
+}
+
+export function loadTuiSettings() {
+  try {
+    const p = tuiSettingsFile();
+    if (!existsSync(p)) return {};
+    const parsed = JSON.parse(readFileSync(p, 'utf-8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveTuiSettings(patch) {
+  try {
+    const p = tuiSettingsFile();
+    mkdirSync(dirname(p), { recursive: true });
+    const cur = loadTuiSettings();
+    const next = { ...cur, ...patch };
+    writeFileSync(p, JSON.stringify(next, null, 2), 'utf-8');
+    return next;
+  } catch {
+    return patch;
+  }
+}
+
 function guidanceHistoryFile() {
   return join(getSidecarDataDir(), 'tui_guidance_history.json');
 }

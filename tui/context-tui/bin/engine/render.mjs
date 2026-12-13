@@ -969,7 +969,7 @@ export function renderFullLines(snap, options = {}) {
     viewMode: options.viewMode === 'grid' ? 'grid' : 'bar',
     costRange: options.costRange || 'session',
     costBilling: options.costBilling || 'auto',
-    costUnit: options.costUnit === 'quota' ? 'quota' : 'usd',
+    costUnit: options.costUnit === 'usd' ? 'usd' : 'quota',
     planMode: options.planMode || 'auto',
     customWeeklyUsd: Number(options.customWeeklyUsd) || 100,
     qhGroup: options.qhGroup === '3p' ? '3p' : 'gemini',
@@ -1276,6 +1276,41 @@ export function renderConversationPicker(conversations, selectedIdx, currentConv
     const curTag = isCur ? S.green(' (active)') : '';
     const left = `  ${marker} ${src} ${c.id.slice(0, 12)}${curTag}`;
     const right = S.gray(`${fmtTok(Math.round(c.size / 4))} est · ${time}`);
+    const row = rowSplit(left, right, width);
+    lines.push(isSel ? S.inverse(stripAnsi(row)) : row);
+  });
+  return lines;
+}
+
+/**
+ * Render first-run Plan Setup picker overlay for interactive mode.
+ */
+export const PLAN_PICKER_OPTIONS = [
+  { id: 'free', label: 'Free', desc: '$15/wk · $3/5h' },
+  { id: 'pro', label: 'Pro', desc: '$100/wk · $20/5h' },
+  { id: 'ultra', label: 'Ultra', desc: '$500/wk · $100/5h' },
+  { id: 'auto', label: 'Auto', desc: 'Calibrate automatically from usage' },
+];
+
+export function renderPlanPicker(selectedIdx, width, S, lang = 'en') {
+  const isTr = lang === 'tr';
+  const title = isTr
+    ? 'İlk Kurulum — Planınızı Seçin  [↑/↓] seç · [Enter] onayla · [1-4] hızlı seçim'
+    : 'First-Run Setup — Select Your Plan  [↑/↓] select · [Enter] confirm · [1-4] quick pick';
+  const subtitle = isTr
+    ? 'Henüz yeterli kota verisi yok. Kota % hesaplaması için aktif planınızı seçin:'
+    : 'Not enough quota data yet. Choose your active plan for Quota % estimates:';
+  const lines = [
+    hr(width, S, S.bold(title)),
+    '',
+    `  ${S.gray(subtitle)}`,
+    '',
+  ];
+  PLAN_PICKER_OPTIONS.forEach((opt, idx) => {
+    const isSel = idx === selectedIdx;
+    const marker = isSel ? S.cyan('▸') : ' ';
+    const left = `  ${marker} [${idx + 1}] ${S.bold(opt.label)}`;
+    const right = S.gray(opt.desc);
     const row = rowSplit(left, right, width);
     lines.push(isSel ? S.inverse(stripAnsi(row)) : row);
   });
