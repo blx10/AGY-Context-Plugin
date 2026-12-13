@@ -319,7 +319,25 @@ export function classifyApiProviderBillingMode(providerId) {
   return 'quota';
 }
 
-export function detectConversationBilling(appData, convId) {
+export function openReadOnlySqlite(dbPath) {
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    db.prepare('SELECT 1').get();
+    return db;
+  } catch {
+    try {
+      db?.close();
+    } catch {}
+    const fallback = new DatabaseSync(dbPath);
+    try {
+      fallback.exec('PRAGMA query_only = ON');
+    } catch {}
+    return fallback;
+  }
+}
+
+function detectConversationBilling(appData, convId) {
   const empty = { stepModes: new Map(), fallbackMode: 'quota' };
   if (!appData || !convId || !ID_RE.test(convId)) return empty;
   const dbPath = join(appData, 'conversations', `${convId}.db`);
@@ -337,7 +355,7 @@ export function detectConversationBilling(appData, convId) {
   let hasKnownMode = false;
   let db;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+    db = openReadOnlySqlite(dbPath);
     const tables = new Set(
       db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name)
     );
@@ -408,7 +426,7 @@ function detectConversationModel(appData, convId) {
   if (dbSt.isFile && dbSt.size > 0) {
     let db;
     try {
-      db = new DatabaseSync(dbPath, { readOnly: true });
+      db = openReadOnlySqlite(dbPath);
       const tables = new Set(
         db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name)
       );
