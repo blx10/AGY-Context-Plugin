@@ -905,10 +905,21 @@ export class CostStore {
     };
   }
 
+  _effectiveAccountFilter(accountId) {
+    const acct = this._normalizeAccountFilter(accountId);
+    if (!acct) return '';
+    // When only a single account is known, include legacy untagged (account_id = '')
+    // sessions so quota calibration and cycle totals don't drop pre-migration usage.
+    try {
+      if (this._stmtListAccounts.all().length <= 1) return '';
+    } catch {}
+    return acct;
+  }
+
   getGroupCostSince(cutoffMs, groupKind = 'all', accountId = 'all') {
     const ms = Number(cutoffMs) || 0;
     const iso = new Date(ms).toISOString();
-    const acct = this._normalizeAccountFilter(accountId);
+    const acct = this._effectiveAccountFilter(accountId);
     const stmt = groupKind === 'gemini'
       ? this._stmtGroupCostSinceGemini
       : groupKind === '3p'
@@ -923,7 +934,7 @@ export class CostStore {
     const eMs = Number(endMs) || Date.now();
     const sIso = new Date(sMs).toISOString();
     const eIso = new Date(eMs).toISOString();
-    const acct = this._normalizeAccountFilter(accountId);
+    const acct = this._effectiveAccountFilter(accountId);
     const stmt = groupKind === 'gemini'
       ? this._stmtGroupUsageBetweenGemini
       : groupKind === '3p'
