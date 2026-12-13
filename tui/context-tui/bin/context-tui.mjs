@@ -60,8 +60,15 @@ Modes:
 Options:
   --conv <id>         Inspect a specific conversation UUID
   --source <src>      Filter source: all | cli | app (default: all)
+  --account <id>      Filter account: all | <email> (default: all)
   --view <mode>       Initial visualization: bar | grid (default: bar)
-  --period <p>        Cost period: session | 30d | all (default: session)
+  --period <p>        Cost period: session | today | 7d | 30d | all (default: session)
+  --billing <mode>    Billing source: auto | quota | payg (default: auto)
+  --unit <u>          Cost display unit: usd | quota (default: usd)
+  --plan <p>          Quota plan: auto | free | pro | ultra | <weeklyUsd> (default: auto)
+  --qh-group <g>      Quota efficiency group: gemini | 3p (default: gemini)
+  --qh-window <w>     Quota efficiency window: weekly | 5h (default: weekly)
+  --lang <l>          UI language: en | tr (default: en)
   --all               Expand all 10 drill-down sections in snapshot mode
   --expand            Expand inline sub-rows (agentResponses & toolCalls)
   --history           Show guidance history in snapshot mode
@@ -73,7 +80,10 @@ Options:
   -h, --help          Show this help
 
 Interactive Keys:
-  v        Toggle Bar / 10x10 Grid view       p        Cycle period (Conv / 30d / All)
+  v        Toggle Bar / 10x10 Grid view       p        Cycle period (Conv/Today/7d/30d/All)
+  b        Toggle Quota / PAYG billing        $/m      Toggle USD ($) / Quota (%) unit
+  P        Cycle plan (Auto/Free/Pro/Ultra)   A        Cycle account filter (All / accounts)
+  t / w    Quota Eff group (Gem/3P) / (7d/5h) l        Toggle language (EN / TR)
   e        Expand/collapse sub-rows           h        Toggle Guidance History
   1-9, 0   Toggle drill-down section          a        Expand/collapse all sections
   ↑/↓ j/k  Scroll up/down                     PgUp/Dn  Page scroll
@@ -86,8 +96,16 @@ function parseArgs(argv) {
     mode: '', // 'watch' | 'once' | 'compact' | 'json' | 'statusline' | 'list'
     conv: '',
     source: 'all',
+    account: 'all',
     view: 'bar',
     period: 'session',
+    billing: 'auto',
+    unit: 'usd',
+    plan: 'auto',
+    customWeeklyUsd: 100,
+    qhGroup: 'gemini',
+    qhWindow: 'weekly',
+    lang: 'en',
     allSections: false,
     expandInline: false,
     showHistory: false,
@@ -122,8 +140,24 @@ function parseArgs(argv) {
     else if (arg === '--no-color') opts.color = false;
     else if (arg === '--conv' && argv[i + 1]) opts.conv = argv[++i];
     else if (arg === '--source' && argv[i + 1]) opts.source = argv[++i].toLowerCase();
+    else if (arg === '--account' && argv[i + 1]) opts.account = argv[++i].toLowerCase();
     else if (arg === '--view' && argv[i + 1]) opts.view = argv[++i].toLowerCase();
     else if (arg === '--period' && argv[i + 1]) opts.period = argv[++i].toLowerCase();
+    else if (arg === '--billing' && argv[i + 1]) opts.billing = argv[++i].toLowerCase();
+    else if (arg === '--unit' && argv[i + 1]) opts.unit = argv[++i].toLowerCase();
+    else if (arg === '--plan' && argv[i + 1]) {
+      const pVal = argv[++i].toLowerCase();
+      const num = Number(pVal);
+      if (Number.isFinite(num) && num >= 5) {
+        opts.plan = 'custom';
+        opts.customWeeklyUsd = num;
+      } else {
+        opts.plan = pVal;
+      }
+    }
+    else if (arg === '--qh-group' && argv[i + 1]) opts.qhGroup = argv[++i].toLowerCase();
+    else if (arg === '--qh-window' && argv[i + 1]) opts.qhWindow = argv[++i].toLowerCase();
+    else if (arg === '--lang' && argv[i + 1]) opts.lang = argv[++i].toLowerCase();
     else if (arg === '--workspace' && argv[i + 1]) opts.workspaces.push(argv[++i]);
   }
 
@@ -263,6 +297,7 @@ async function runSnapshot(opts) {
     loadContextSnapshot({
       conversationId: opts.conv,
       source: opts.source,
+      account: opts.account,
       workspaceUris: toWorkspaceUris(opts.workspaces),
       includeLiveQuota: !opts.noQuota,
       syncHistory: true,
@@ -278,7 +313,7 @@ async function runSnapshot(opts) {
   const S = createStyler(opts.color);
   const cols = process.stdout.columns || 84;
   if (opts.mode === 'compact') {
-    const lines = renderCompactLines(snap, { width: cols, color: opts.color });
+    const lines = renderCompactLines(snap, { width: cols, color: opts.color, lang: opts.lang });
     console.log(lines.join('\n'));
   } else {
     const openSections = opts.allSections ? new Set(ALL_SECTION_KEYS) : new Set(['1', '2']);
@@ -287,6 +322,13 @@ async function runSnapshot(opts) {
       color: opts.color,
       viewMode: opts.view,
       costRange: opts.period,
+      costBilling: opts.billing,
+      costUnit: opts.unit,
+      planMode: opts.plan,
+      customWeeklyUsd: opts.customWeeklyUsd,
+      qhGroup: opts.qhGroup,
+      qhWindow: opts.qhWindow,
+      lang: opts.lang,
       expandInline: opts.expandInline,
       showHistory: opts.showHistory,
       openSections,
@@ -309,12 +351,19 @@ async function runInteractive(opts) {
   const state = {
     conv: opts.conv,
     source: opts.source,
+    account: opts.account || 'all',
     viewMode: opts.view === 'grid' ? 'grid' : 'bar',
-    costRange: ['session', '30d', 'all'].includes(opts.period) ? opts.period : 'session',
-    costBilling: 'auto',
+    costRange: ['session', 'today', '7d', '30d', 'all'].includes(opts.period) ? opts.period : 'session',
+    costBilling: ['auto', 'quota', 'payg'].includes(opts.billing) ? opts.billing : 'auto',
+    costUnit: opts.unit === 'quota' ? 'quota' : 'usd',
+    planMode: ['auto', 'free', 'pro', 'ultra', 'custom'].includes(opts.plan) ? opts.plan : 'auto',
+    customWeeklyUsd: Number(opts.customWeeklyUsd) || 100,
+    qhGroup: opts.qhGroup === '3p' ? '3p' : 'gemini',
+    qhWindow: opts.qhWindow === '5h' ? '5h' : 'weekly',
+    lang: opts.lang === 'tr' ? 'tr' : 'en',
     expandInline: opts.expandInline,
     showHistory: opts.showHistory,
-    openSections: opts.allSections ? new Set(ALL_SECTION_KEYS) : new Set(['1']),
+    openSections: opts.allSections ? new Set(ALL_SECTION_KEYS) : new Set(['1', '2']),
     scrollOffset: 0,
     pickerOpen: false,
     pickerList: [],
@@ -365,6 +414,12 @@ async function runInteractive(opts) {
         viewMode: state.viewMode,
         costRange: state.costRange,
         costBilling: state.costBilling,
+        costUnit: state.costUnit,
+        planMode: state.planMode,
+        customWeeklyUsd: state.customWeeklyUsd,
+        qhGroup: state.qhGroup,
+        qhWindow: state.qhWindow,
+        lang: state.lang,
         expandInline: state.expandInline,
         showHistory: state.showHistory,
         openSections: state.openSections,
@@ -385,7 +440,7 @@ async function runInteractive(opts) {
     const notice = state.statusMsg || state.updateNotice;
     const footerHelp = state.pickerOpen
       ? ' ↑/↓ Select · Enter Open · Esc Cancel '
-      : ` [v] View · [p] Period · [b] Billing · [e] Expand · [h] Hist · [1-9,0/a] Sec · [c] Conv · [r] Refresh · [u] Update · [q] Quit${scrollInfo}${notice ? ` · ${notice}` : ''} `;
+      : ` [v]View [p]Per [b]Bill [$]Unit [P]Plan [A]Acct [t/w]QH [l]Lang [e]Exp [h]Hist [1-9,0/a]Sec [c]Conv [r]Ref [u]Upd [q]Quit${scrollInfo}${notice ? ` · ${notice}` : ''} `;
     const footer = S.inverse(truncateVisible(footerHelp.padEnd(cols, ' '), cols));
 
     const frame = `\x1b[H${visible.map((l) => `${l}\x1b[K`).join('\n')}\n\x1b[K\n${footer}\x1b[K`;
@@ -399,6 +454,7 @@ async function runInteractive(opts) {
       state.snap = await loadContextSnapshot({
         conversationId: state.conv,
         source: state.source,
+        account: state.account,
         workspaceUris: toWorkspaceUris(opts.workspaces),
         includeLiveQuota: !opts.noQuota,
         forceLiveQuota: forceQuota,
@@ -470,7 +526,7 @@ async function runInteractive(opts) {
       state.viewMode = state.viewMode === 'bar' ? 'grid' : 'bar';
       draw();
     } else if (key === 'p') {
-      const order = ['session', '30d', 'all'];
+      const order = ['session', 'today', '7d', '30d', 'all'];
       state.costRange = order[(order.indexOf(state.costRange) + 1) % order.length];
       state.openSections.add('2');
       draw();
@@ -480,6 +536,34 @@ async function runInteractive(opts) {
         : (state.snap?.billing?.latestMode === 'payg' ? 'payg' : 'quota');
       state.costBilling = cur === 'payg' ? 'quota' : 'payg';
       state.openSections.add('2');
+      draw();
+    } else if (key === '$' || key === 'm') {
+      state.costUnit = state.costUnit === 'quota' ? 'usd' : 'quota';
+      state.openSections.add('2');
+      draw();
+    } else if (key === 'P') {
+      const order = ['auto', 'free', 'pro', 'ultra'];
+      const idx = order.indexOf(state.planMode);
+      state.planMode = order[(idx + 1) % order.length];
+      state.openSections.add('2');
+      draw();
+    } else if (key === 't') {
+      state.qhGroup = state.qhGroup === '3p' ? 'gemini' : '3p';
+      state.openSections.add('2');
+      draw();
+    } else if (key === 'w') {
+      state.qhWindow = state.qhWindow === '5h' ? 'weekly' : '5h';
+      state.openSections.add('2');
+      draw();
+    } else if (key === 'A') {
+      const accts = ['all', ...(state.snap?.accounts || []).map((a) => a.id).filter(Boolean)];
+      const curIdx = accts.indexOf(state.account);
+      state.account = accts[(curIdx + 1) % accts.length] || 'all';
+      state.statusMsg = `account: ${state.account}`;
+      draw();
+      await refresh(false);
+    } else if (key === 'l') {
+      state.lang = state.lang === 'tr' ? 'en' : 'tr';
       draw();
     } else if (key === 'e') {
       state.expandInline = !state.expandInline;

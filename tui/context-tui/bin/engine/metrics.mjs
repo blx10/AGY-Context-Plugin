@@ -97,6 +97,203 @@ export function fmtResetShort(iso) {
   }
 }
 
+export const PLAN_PRESETS = {
+  free: { label: 'Free', weeklyUsd: 15, fiveHourUsd: 3 },
+  pro: { label: 'Pro', weeklyUsd: 100, fiveHourUsd: 20 },
+  ultra: { label: 'Ultra', weeklyUsd: 500, fiveHourUsd: 100 },
+};
+
+export function fmtQuotaPct(usd, budget, suffix = '') {
+  const val = Number(usd) || 0;
+  const b = Math.max(0.01, Number(budget) || 1);
+  const pct = (val / b) * 100;
+  const str = pct < 0.1 && pct > 0 ? '<0.1%' : pct >= 100 ? `${pct.toFixed(0)}%` : `${pct.toFixed(1)}%`;
+  return suffix ? `${str} ${suffix}` : str;
+}
+
+export function fmtResetCountdown(iso, lang = 'en') {
+  if (!iso) return lang === 'tr' ? 'dolu' : 'full';
+  const ms = Date.parse(iso) - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return lang === 'tr' ? 'az kaldı' : 'soon';
+  const totalMin = Math.round(ms / 60000);
+  if (totalMin >= 1410) return `${Math.round(totalMin / 1440)}${lang === 'tr' ? 'g' : 'd'}`;
+  if (totalMin >= 60) return `${Math.round(totalMin / 60)}${lang === 'tr' ? 's' : 'h'}`;
+  return `${totalMin}${lang === 'tr' ? 'dk' : 'm'}`;
+}
+
+export function computeBurnEta(bucket, windowKind, lang = 'en') {
+  if (!bucket || !bucket.resetTime) return null;
+  const remPct = Number(bucket.remainingPct);
+  if (!Number.isFinite(remPct) || remPct <= 0 || remPct >= 97) return null;
+  const usedPct = 100 - remPct;
+  const resetMs = Date.parse(bucket.resetTime);
+  if (!Number.isFinite(resetMs)) return null;
+  const windowMs = windowKind === 'weekly' ? 7 * 86400 * 1000 : 5 * 3600 * 1000;
+  const remMs = resetMs - Date.now();
+  if (remMs <= 0 || remMs >= windowMs) return null;
+  const elapsedMs = windowMs - remMs;
+  if (elapsedMs < 5 * 60 * 1000) return null;
+  const etaMs = (remPct / usedPct) * elapsedMs;
+  if (!Number.isFinite(etaMs) || etaMs <= 0) return null;
+  const willDeplete = etaMs < remMs;
+  const totalMin = Math.max(1, Math.round(etaMs / 60000));
+  let label;
+  if (totalMin < 60) label = `${totalMin}${lang === 'tr' ? 'dk' : 'm'}`;
+  else if (totalMin < 24 * 60) {
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    label = m > 0 ? `${h}${lang === 'tr' ? 's' : 'h'}${m}` : `${h}${lang === 'tr' ? 's' : 'h'}`;
+  } else {
+    const d = Math.floor(totalMin / 1440);
+    const h = Math.floor((totalMin % 1440) / 60);
+    label = h > 0 ? `${d}${lang === 'tr' ? 'g' : 'd'}${h}${lang === 'tr' ? 's' : 'h'}` : `${d}${lang === 'tr' ? 'g' : 'd'}`;
+  }
+  return { willDeplete, label, etaMs };
+}
+
+export function computeQuotaCalibration(costStore, liveQuota, accountId = 'all') {
+  const defaultRes = {
+    detectedPlan: 'Pro',
+    weeklyBudgetUsd: 100,
+    fiveHourBudgetUsd: 20,
+    confidence: 'default',
+    sampleNote: 'Default Pro estimate ($100/wk)',
+  };
+  const groups = Array.isArray(liveQuota?.groups) ? liveQuota.groups : [];
+  if (groups.length === 0 || !costStore) return defaultRes;
+
+  const weeklySamples = [];
+  const fiveHourSamples = [];
+
+  for (const g of groups) {
+    const is3p = /claude|gpt|3p/i.test(g.name || '');
+    const kind = is3p ? '3p' : 'gemini';
+    for (const b of g.buckets || []) {
+      const rem = Number(b.remainingFraction);
+      if (!Number.isFinite(rem) || rem < 0 || rem >= 0.985 || !b.resetTime) continue;
+      const usedFrac = 1 - rem;
+      const resetMs = Date.parse(b.resetTime);
+      if (!Number.isFinite(resetMs)) continue;
+
+      if (b.window === 'weekly') {
+        const startMs = resetMs - 7 * 86400 * 1000;
+        const usd = costStore.getGroupCostSince(startMs, kind, accountId);
+        if (usd >= 0.1) {
+          const est100 = Math.min(2500, Math.max(10, usd / usedFrac));
+          weeklySamples.push({
+            est100,
+            weight: usedFrac * (kind === 'gemini' ? 1.5 : 1),
+            note: `${kind === 'gemini' ? 'Gemini' : 'Claude/GPT'} wk: $${usd.toFixed(2)} / ${(usedFrac * 100).toFixed(1)}%`,
+          });
+        }
+      } else if (b.window === '5h') {
+        const startMs = resetMs - 5 * 3600 * 1000;
+        const usd = costStore.getGroupCostSince(startMs, kind, accountId);
+        if (usd >= 0.05) {
+          const est100 = Math.min(500, Math.max(2, usd / usedFrac));
+          fiveHourSamples.push({
+            est100,
+            weight: usedFrac * (kind === 'gemini' ? 1.5 : 1),
+            note: `${kind === 'gemini' ? 'Gemini' : 'Claude/GPT'} 5h: $${usd.toFixed(2)} / ${(usedFrac * 100).toFixed(1)}%`,
+          });
+        }
+      }
+    }
+  }
+
+  let weeklyUsd = null;
+  let fiveHourUsd = null;
+  let sampleNote = defaultRes.sampleNote;
+
+  if (weeklySamples.length > 0) {
+    const wSum = weeklySamples.reduce((a, s) => a + s.weight, 0);
+    weeklyUsd = weeklySamples.reduce((a, s) => a + s.est100 * s.weight, 0) / wSum;
+    sampleNote = weeklySamples.map((s) => s.note).join(' · ');
+  }
+  if (fiveHourSamples.length > 0) {
+    const wSum = fiveHourSamples.reduce((a, s) => a + s.weight, 0);
+    fiveHourUsd = fiveHourSamples.reduce((a, s) => a + s.est100 * s.weight, 0) / wSum;
+    if (!weeklyUsd) {
+      weeklyUsd = fiveHourUsd * 5;
+      sampleNote = fiveHourSamples.map((s) => s.note).join(' · ');
+    }
+  }
+  if (!weeklyUsd) return defaultRes;
+  if (!fiveHourUsd) fiveHourUsd = weeklyUsd / 5;
+
+  const detectedPlan = weeklyUsd < 40 ? 'Free' : weeklyUsd <= 220 ? 'Pro' : 'Ultra';
+  return {
+    detectedPlan,
+    weeklyBudgetUsd: Number(weeklyUsd.toFixed(1)),
+    fiveHourBudgetUsd: Number(fiveHourUsd.toFixed(1)),
+    confidence: 'calibrated',
+    sampleNote,
+  };
+}
+
+export function getActivePlan(snap, planMode = 'auto', customWeeklyUsd = 100) {
+  const cal = snap?.quotaCalibration || {
+    detectedPlan: 'Pro',
+    weeklyBudgetUsd: 100,
+    fiveHourBudgetUsd: 20,
+    confidence: 'default',
+    sampleNote: 'Default Pro estimate ($100/wk)',
+  };
+  if (planMode === 'auto') {
+    return {
+      mode: 'auto',
+      label: cal.detectedPlan || 'Pro',
+      tag: cal.confidence === 'calibrated' ? 'auto' : 'est.',
+      weeklyUsd: Math.max(5, Number(cal.weeklyBudgetUsd) || 100),
+      fiveHourUsd: Math.max(1, Number(cal.fiveHourBudgetUsd) || 20),
+      note: cal.sampleNote || '',
+    };
+  }
+  if (planMode === 'custom') {
+    const w = Math.max(5, Number(customWeeklyUsd) || 100);
+    return {
+      mode: 'custom',
+      label: `Custom $${Math.round(w)}/wk`,
+      tag: 'manual',
+      weeklyUsd: w,
+      fiveHourUsd: w / 5,
+      note: `Manual weekly budget: $${w.toFixed(0)}/wk · $${(w / 5).toFixed(0)}/5h`,
+    };
+  }
+  const preset = PLAN_PRESETS[planMode] || PLAN_PRESETS.pro;
+  return {
+    mode: planMode,
+    label: preset.label,
+    tag: 'manual',
+    weeklyUsd: preset.weeklyUsd,
+    fiveHourUsd: preset.fiveHourUsd,
+    note: `${preset.label} preset: $${preset.weeklyUsd}/wk · $${preset.fiveHourUsd}/5h`,
+  };
+}
+
+export function fmtCycleDate(startMs, endMs, windowKind) {
+  try {
+    const s = new Date(startMs);
+    const e = new Date(endMs);
+    if (windowKind === '5h') {
+      const day = e.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      const hm = e.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+      return `${day} ${hm}`;
+    }
+    const sDay = s.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    const eDay = e.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    return `${sDay}–${eDay}`;
+  } catch {
+    return '—';
+  }
+}
+
+export function fmtSignedPct(v) {
+  if (v == null || !Number.isFinite(v)) return '—';
+  const sign = v > 0 ? '+' : '';
+  return `${sign}${v.toFixed(1)}%`;
+}
+
 export function quotaTone(remainingPct) {
   if (remainingPct >= 50) return 'good';
   if (remainingPct >= 20) return 'warn';
@@ -621,6 +818,7 @@ export function closeCostStore() {
 export async function loadContextSnapshot({
   conversationId = '',
   source = 'auto',
+  account = 'all',
   workspaceUris = [],
   includeLiveQuota = true,
   forceLiveQuota = false,
@@ -685,8 +883,12 @@ export async function loadContextSnapshot({
       costStore.recordLiveQuotaSnapshot(liveQuota, activeAccount?.id || '');
     } catch {}
   }
-  const totalCost = costStore.getTotalUsageSummary(snap.cost?.currency || 'USD', 'all');
-  const quotaHistory = costStore.getQuotaEfficiencyHistory(16, 'all');
+  const requestedAccount = typeof account === 'string' ? account.trim().toLowerCase() : 'all';
+  const selectedAccount = requestedAccount && requestedAccount !== 'all' ? requestedAccount : 'all';
+  const calAccount = selectedAccount === 'all' ? (activeAccount?.id || 'all') : selectedAccount;
+  const quotaCalibration = computeQuotaCalibration(costStore, liveQuota, calAccount);
+  const totalCost = costStore.getTotalUsageSummary(snap.cost?.currency || 'USD', selectedAccount);
+  const quotaHistory = costStore.getQuotaEfficiencyHistory(16, selectedAccount);
   const accounts = costStore.listAccounts();
   const efficiency = computeEfficiencyAndGuidance(snap);
   const guidanceHistory = recordGuidanceHistory(snap, efficiency.tips);
@@ -699,9 +901,11 @@ export async function loadContextSnapshot({
     ...snap,
     source: detectSourceFromAppData(appData),
     activeAccount,
+    selectedAccount,
     accounts,
     totalCost,
     liveQuota,
+    quotaCalibration,
     quotaHistory,
     efficiency,
     guidanceHistory,
