@@ -20,6 +20,7 @@ import {
   listConversationsFiltered,
   loadContextSnapshot,
   loadTuiSettings,
+  refreshDiskCaches,
   saveTuiSettings,
 } from './engine/metrics.mjs';
 import {
@@ -134,6 +135,7 @@ function parseArgs(argv) {
     else if (arg === '--compact') opts.mode = 'compact';
     else if (arg === '--json') opts.mode = 'json';
     else if (arg === '--statusline') opts.mode = 'statusline';
+    else if (arg === '--refresh-cache') opts.mode = 'refresh-cache';
     else if (arg === '--list') opts.mode = 'list';
     else if (arg === '--check-update') opts.mode = 'check-update';
     else if (arg === '--update') opts.mode = 'update';
@@ -251,6 +253,8 @@ async function runStatusLine(opts) {
     workspaceUris: toWorkspaceUris(workspaces),
     includeLiveQuota: !opts.noQuota,
     syncHistory: false,
+    staleWhileRevalidate: true,
+    refreshScriptPath: fileURLToPath(import.meta.url),
   });
   process.stdout.write(
     `${renderStatusLine(snap, { color: opts.color, singleLine: opts.singleLine })}\n`
@@ -733,6 +737,8 @@ async function main() {
       await runUpdateCommand(opts, true);
     } else if (opts.mode === 'list') {
       await runList(opts);
+    } else if (opts.mode === 'refresh-cache') {
+      await refreshDiskCaches({ includeQuota: !opts.noQuota });
     } else if (opts.mode === 'statusline') {
       await runStatusLine(opts);
     } else if (opts.mode === 'watch') {

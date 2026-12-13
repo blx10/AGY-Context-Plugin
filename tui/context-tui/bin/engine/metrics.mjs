@@ -8,8 +8,8 @@
  * - Same live `agy usage --json` quota fetcher with 60s TTL cache
  */
 
-import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import {
@@ -312,7 +312,8 @@ export function detectSourceFromAppData(appData) {
 // ---------------------------------------------------------------------------
 
 const LIVE_QUOTA_TTL_MS = 60_000;
-const ACTIVE_ACCOUNT_TTL_MS = 60_000;
+const ACTIVE_ACCOUNT_TTL_MS = 5 * 60_000;
+const BG_REFRESH_LOCK_TTL_MS = 20_000;
 let liveQuotaCache = { data: null, fetchedAtMs: 0, error: null };
 let liveQuotaInFlight = null;
 let activeAccountCache = { data: null, fetchedAtMs: 0 };
@@ -320,6 +321,14 @@ let activeAccountInFlight = null;
 
 function liveQuotaCacheFile() {
   return join(getSidecarDataDir(), 'live_quota_cache.json');
+}
+
+function activeAccountCacheFile() {
+  return join(getSidecarDataDir(), 'active_account_cache.json');
+}
+
+function bgRefreshLockFile() {
+  return join(getSidecarDataDir(), 'cache_refresh.lock');
 }
 
 function readDiskLiveQuotaCache() {
@@ -340,6 +349,50 @@ function writeDiskLiveQuotaCache(entry) {
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, JSON.stringify({ data: entry.data, fetchedAtMs: entry.fetchedAtMs }), 'utf-8');
   } catch {}
+}
+
+function readDiskActiveAccountCache() {
+  try {
+    const p = activeAccountCacheFile();
+    if (!existsSync(p)) return null;
+    const parsed = JSON.parse(readFileSync(p, 'utf-8'));
+    if (parsed && parsed.data && Number.isFinite(parsed.fetchedAtMs)) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function writeDiskActiveAccountCache(entry) {
+  try {
+    const p = activeAccountCacheFile();
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, JSON.stringify({ data: entry.data, fetchedAtMs: entry.fetchedAtMs }), 'utf-8');
+  } catch {}
+}
+
+function triggerBackgroundCacheRefresh(scriptPath, { includeQuota = true } = {}) {
+  if (!scriptPath) return false;
+  try {
+    const lockPath = bgRefreshLockFile();
+    if (existsSync(lockPath)) {
+      const ageMs = Date.now() - statSync(lockPath).mtimeMs;
+      if (ageMs >= 0 && ageMs < BG_REFRESH_LOCK_TTL_MS) return false;
+    }
+    mkdirSync(dirname(lockPath), { recursive: true });
+    writeFileSync(lockPath, String(Date.now()), 'utf-8');
+    const args = [scriptPath, '--refresh-cache', '--no-auto-update'];
+    if (!includeQuota) args.push('--no-quota');
+    const child = spawn(process.execPath, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function resolveAgyBin() {
@@ -411,10 +464,28 @@ export function parseAgyLoginStatus(stdout) {
   return null;
 }
 
-export function fetchActiveAccount(force = false, timeoutMs = 5000) {
+export function fetchActiveAccount(
+  force = false,
+  timeoutMs = 5000,
+  { staleWhileRevalidate = false, refreshScriptPath = '' } = {}
+) {
   const now = Date.now();
   if (!force && activeAccountCache.fetchedAtMs > 0 && now - activeAccountCache.fetchedAtMs < ACTIVE_ACCOUNT_TTL_MS) {
     return Promise.resolve(activeAccountCache.data);
+  }
+  if (!force) {
+    const disk = readDiskActiveAccountCache();
+    if (disk) {
+      if (now - disk.fetchedAtMs < ACTIVE_ACCOUNT_TTL_MS) {
+        activeAccountCache = { data: disk.data, fetchedAtMs: disk.fetchedAtMs };
+        return Promise.resolve(disk.data);
+      }
+      if (staleWhileRevalidate && disk.data) {
+        activeAccountCache = { data: disk.data, fetchedAtMs: disk.fetchedAtMs };
+        triggerBackgroundCacheRefresh(refreshScriptPath, { includeQuota: false });
+        return Promise.resolve(disk.data);
+      }
+    }
   }
   if (activeAccountInFlight) return activeAccountInFlight;
 
@@ -425,6 +496,7 @@ export function fetchActiveAccount(force = false, timeoutMs = 5000) {
       const parsed = parseAgyLoginStatus(`${stdout || ''}\n${stderr || ''}`);
       if (parsed) {
         activeAccountCache = { data: parsed, fetchedAtMs: Date.now() };
+        writeDiskActiveAccountCache(activeAccountCache);
         resolve(parsed);
         return;
       }
@@ -435,16 +507,27 @@ export function fetchActiveAccount(force = false, timeoutMs = 5000) {
   return activeAccountInFlight;
 }
 
-export function fetchLiveQuota(force = false, timeoutMs = 8000) {
+export function fetchLiveQuota(
+  force = false,
+  timeoutMs = 8000,
+  { staleWhileRevalidate = false, refreshScriptPath = '' } = {}
+) {
   const now = Date.now();
   if (!force && liveQuotaCache.data && now - liveQuotaCache.fetchedAtMs < LIVE_QUOTA_TTL_MS) {
     return Promise.resolve(liveQuotaCache.data);
   }
   if (!force) {
     const disk = readDiskLiveQuotaCache();
-    if (disk && now - disk.fetchedAtMs < LIVE_QUOTA_TTL_MS) {
-      liveQuotaCache = { data: disk.data, fetchedAtMs: disk.fetchedAtMs, error: null };
-      return Promise.resolve(disk.data);
+    if (disk) {
+      if (now - disk.fetchedAtMs < LIVE_QUOTA_TTL_MS) {
+        liveQuotaCache = { data: disk.data, fetchedAtMs: disk.fetchedAtMs, error: null };
+        return Promise.resolve(disk.data);
+      }
+      if (staleWhileRevalidate && disk.data) {
+        liveQuotaCache = { data: disk.data, fetchedAtMs: disk.fetchedAtMs, error: null };
+        triggerBackgroundCacheRefresh(refreshScriptPath, { includeQuota: true });
+        return Promise.resolve(disk.data);
+      }
     }
   }
   if (liveQuotaInFlight) return liveQuotaInFlight;
@@ -483,6 +566,12 @@ export function fetchLiveQuota(force = false, timeoutMs = 8000) {
     });
   });
   return liveQuotaInFlight;
+}
+
+export async function refreshDiskCaches({ includeQuota = true } = {}) {
+  const tasks = [fetchActiveAccount(true).catch(() => null)];
+  if (includeQuota) tasks.push(fetchLiveQuota(true).catch(() => null));
+  await Promise.allSettled(tasks);
 }
 
 // ---------------------------------------------------------------------------
@@ -851,6 +940,8 @@ export async function loadContextSnapshot({
   includeLiveQuota = true,
   forceLiveQuota = false,
   syncHistory = true,
+  staleWhileRevalidate = false,
+  refreshScriptPath = '',
 } = {}) {
   let conv = String(conversationId || '').trim();
   let appData = null;
@@ -870,13 +961,19 @@ export async function loadContextSnapshot({
     return { conversationId: conv || null, found: false };
   }
 
-  const snap = await analyzeConversation(appData, conv, { workspaceUris });
+  const cacheOpts = { staleWhileRevalidate, refreshScriptPath };
+  const [snap, activeAccount, liveQuota] = await Promise.all([
+    analyzeConversation(appData, conv, { workspaceUris }),
+    fetchActiveAccount(forceLiveQuota, 5000, cacheOpts).catch(() => null),
+    includeLiveQuota
+      ? fetchLiveQuota(forceLiveQuota, 8000, cacheOpts).catch(() => liveQuotaCache.data)
+      : Promise.resolve(liveQuotaCache.data),
+  ]);
   if (!snap.found) {
     return { conversationId: conv, found: false };
   }
 
   const costStore = getCostStore();
-  const activeAccount = await fetchActiveAccount(forceLiveQuota).catch(() => null);
   if (activeAccount?.id) {
     try {
       costStore.recordAccount(activeAccount.id, activeAccount.label);
@@ -905,7 +1002,6 @@ export async function loadContextSnapshot({
     } catch {}
   }
 
-  const liveQuota = includeLiveQuota ? await fetchLiveQuota(forceLiveQuota) : liveQuotaCache.data;
   if (liveQuota) {
     try {
       costStore.recordLiveQuotaSnapshot(liveQuota, activeAccount?.id || '');

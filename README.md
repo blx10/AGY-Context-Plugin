@@ -11,7 +11,7 @@ Inspect your live Antigravity context window, prompt cache efficiency, real-time
 └── tui/context-tui/    # Antigravity CLI (TUI) plugin — interactive terminal dashboard, --pane split, /context-tui & 2-line statusLine
 ```
 
-Both plugins are self-contained, zero-dependency Node.js bundles sharing the same local SQLite database (`usage_history.sqlite`).
+Both plugins are self-contained, zero-dependency bundles (Node.js 22+ or Bun) sharing the same local SQLite database (`usage_history.sqlite`).
 
 ## Features (GUI & TUI Parity)
 
@@ -46,13 +46,15 @@ Both plugins are self-contained, zero-dependency Node.js bundles sharing the sam
    ```
    Or copy `tui/context-tui` to `~/.gemini/config/plugins/context-tui`.
 2. Use inside `agy` CLI chat via `/context-tui`.
-3. Run the live interactive terminal dashboard (or open in a right-side split pane):
+3. Run the live interactive terminal dashboard (or open in a right-side split pane) with **Node.js 22+** or **Bun**:
    ```bash
    node ~/.gemini/config/plugins/context-tui/bin/context-tui.mjs
    node ~/.gemini/config/plugins/context-tui/bin/context-tui.mjs --pane
+   # Or with Bun for faster startup:
+   bun ~/.gemini/config/plugins/context-tui/bin/context-tui.mjs
    ```
    Interactive keys: `v` Bar/Grid · `p` Conv/30d/All · `e` Expand sub-rows · `h` Guidance history · `1-9,0` / `a` Drill-downs · `c` Switch conversation · `r` Refresh · `u` Update · `q` Quit.
-4. *(Optional)* Add the live 2-line context bar to the `agy` CLI status bar in `~/.gemini/antigravity-cli/settings.json`:
+4. *(Optional)* Add the live 2-line context bar to the `agy` CLI status bar in `~/.gemini/antigravity-cli/settings.json` (uses stale-while-revalidate disk caching for ~50ms updates with Bun / ~140ms with Node):
    ```json
    {
      "statusLine": {
@@ -61,6 +63,7 @@ Both plugins are self-contained, zero-dependency Node.js bundles sharing the sam
      }
    }
    ```
+   *(You can swap `node` for `bun` directly in `command` for even lower startup overhead.)*
 
 ## Credits
 
