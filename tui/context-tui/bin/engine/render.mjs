@@ -374,14 +374,46 @@ function renderLiveQuotaSection(snap, width, S, state, t) {
   return lines;
 }
 
-function renderKpiSection(snap, width, S, t) {
+function wrapDetailLines(text, maxWidth, maxLines = 2) {
+  if (!text) return [];
+  const words = String(text).split(/\s+/).filter(Boolean);
+  const out = [];
+  let cur = '';
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const next = cur ? `${cur} ${w}` : w;
+    if (next.length <= maxWidth || !cur) {
+      cur = next;
+    } else {
+      out.push(cur);
+      if (out.length >= maxLines - 1) {
+        const rest = [w, ...words.slice(i + 1)].join(' ');
+        out.push(truncateVisible(rest, maxWidth));
+        cur = '';
+        break;
+      }
+      cur = w;
+    }
+  }
+  if (cur && out.length < maxLines) out.push(truncateVisible(cur, maxWidth));
+  return out;
+}
+
+function renderKpiSection(snap, width, S, t, lang = 'en') {
   const cache = snap.cache || {};
+  const usedTok = Number(snap.usedTokens) || 0;
   const usedPct = Number(snap.usedPercent) || 0;
   const eff = snap.efficiency;
   const limitLabel = fmtLimit(snap.contextLimit || 1048576);
+  const isTr = lang === 'tr';
 
   const cacheTone = eff.effHit >= 75 ? 'good' : eff.effHit >= 50 ? 'warn' : 'bad';
-  const headroomTone = usedPct >= 85 ? 'bad' : usedPct >= 70 ? 'warn' : 'good';
+  const headroomTone =
+    usedTok >= 200000 || usedPct >= 80
+      ? 'bad'
+      : usedTok >= 80000 || usedPct >= 60
+        ? 'warn'
+        : 'good';
   const cacheSub = eff.hasSessionCache
     ? `${eff.effHit}% sess · ${fmtTok(cache.cachedTokens || 0)}`
     : cache.lastPromptTokens > 0
@@ -400,10 +432,11 @@ function renderKpiSection(snap, width, S, t) {
   const savedSub =
     snap.cost?.totalUsd > 0 ? `vs ${fmtUsd(snap.cost.totalUsd)} spent` : 'prompt cache';
 
+  const scoreSub = isTr && eff.scoreLabelTr ? eff.scoreLabelTr : eff.scoreLabel;
   const cards = [
     { label: t('kpiCache'), val: `${eff.lastHit}%`, sub: cacheSub, tone: cacheTone },
     { label: t('kpiLeft'), val: fmtTok(snap.freeTokens), sub: headroomSub, tone: headroomTone },
-    { label: t('kpiEff'), val: `${eff.score}/100`, sub: eff.scoreLabel, tone: eff.scoreTone },
+    { label: t('kpiEff'), val: `${eff.score}/100`, sub: scoreSub, tone: eff.scoreTone },
     { label: t('kpiSaved'), val: fmtUsd(eff.cacheSavedUsd), sub: savedSub, tone: 'good' },
   ];
 
@@ -430,11 +463,12 @@ function renderKpiSection(snap, width, S, t) {
   return out;
 }
 
-function renderGuidanceSection(snap, width, S, showHistory, t) {
+function renderGuidanceSection(snap, width, S, showHistory, t, lang = 'en') {
   const eff = snap.efficiency;
   const history = snap.guidanceHistory || [];
   if (!eff?.tips?.length && history.length === 0) return [];
 
+  const isTr = lang === 'tr';
   const lines = [];
   const primaryTone = eff.tips[0]?.tone || 'good';
   const histTag = history.length > 0 ? S.gray(` [h] ${t('history')} · ${history.length}`) : '';
@@ -442,9 +476,13 @@ function renderGuidanceSection(snap, width, S, showHistory, t) {
 
   for (const tip of eff.tips || []) {
     const icon = tip.tone === 'bad' ? '✖' : tip.tone === 'warn' ? '▲' : '✔';
-    lines.push(`  ${S.tone(tip.tone, `${icon} ${S.bold(tip.title)}`)}`);
-    if (tip.detail) {
-      lines.push(`    ${S.gray(truncateVisible(tip.detail, Math.max(20, width - 4)))}`);
+    const title = isTr && tip.titleTr ? tip.titleTr : tip.title;
+    const detail = isTr && tip.detailTr ? tip.detailTr : tip.detail;
+    lines.push(`  ${S.tone(tip.tone, `${icon} ${S.bold(title)}`)}`);
+    if (detail) {
+      for (const dl of wrapDetailLines(detail, Math.max(24, width - 4), 3)) {
+        lines.push(`    ${S.gray(dl)}`);
+      }
     }
   }
 
@@ -453,7 +491,8 @@ function renderGuidanceSection(snap, width, S, showHistory, t) {
     for (const h of [...history].reverse().slice(0, 12)) {
       const tm = h.at ? new Date(h.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
       const right = S.gray(`${h.step ? `s${h.step}` : ''}${h.step && tm ? ' · ' : ''}${tm}`);
-      const left = `    ${S.tone(h.tone || 'good', '•')} ${h.title}`;
+      const hTitle = isTr && h.titleTr ? h.titleTr : h.title;
+      const left = `    ${S.tone(h.tone || 'good', '•')} ${hTitle}`;
       lines.push(rowSplit(left, right, width));
     }
   }
@@ -1034,20 +1073,37 @@ function renderDrillDownSections(snap, width, S, state, t) {
     }
   }
 
-  // [7] Skills
-  if (d.skills?.length > 0) {
+  // [7] Skills (+ /handoff recommendation when missing)
+  const skillsList = Array.isArray(d.skills) ? d.skills : [];
+  const hasHandoff = skillsList.some((sk) => sk.name === 'handoff');
+  if (skillsList.length > 0 || !hasHandoff) {
     const isOpen = open.has('7');
-    lines.push(sectionHeader('7', t('secSkills'), `${d.skills.length}`, isOpen, width, S));
+    const isTrSk = state.lang === 'tr';
+    const hdrCount = hasHandoff ? `${skillsList.length}` : `${skillsList.length} · +/handoff`;
+    lines.push(sectionHeader('7', t('secSkills'), hdrCount, isOpen, width, S));
     if (isOpen) {
-      const sorted = [...d.skills].sort(
+      if (!hasHandoff) {
+        lines.push(
+          `  ${S.yellow('★ /handoff')} ${S.gray(
+            isTrSk
+              ? '[önerilen · 80K–120K faz devri — github.com/blx10/agy-handoff]'
+              : '[recommended · 80K–120K phase resume — github.com/blx10/agy-handoff]'
+          )}`
+        );
+        lines.push(
+          `    ${S.cyan('agy plugin install https://github.com/blx10/agy-handoff')}`
+        );
+      }
+      const sorted = [...skillsList].sort(
         (a, b) => Number(b.loaded) - Number(a.loaded) || b.bodyTokens - a.bodyTokens
       );
       for (const sk of sorted.slice(0, 20)) {
+        const qs = sk.name === 'handoff' ? S.green(isTrSk ? ' [kota koruyucu]' : ' [quota-saver]') : '';
         const ld = sk.loaded ? S.green(' [loaded]') : '';
         const tokLabel = sk.loaded
           ? `${fmtTok(sk.indexTokens)} idx · ${fmtTok(sk.bodyTokens)} read`
           : `${fmtTok(sk.indexTokens)} idx · ${fmtTok(sk.bodyTokens)} def`;
-        lines.push(rowSplit(`  ${sk.name} ${S.gray(`[${sk.scope}]`)}${ld}`, S.gray(tokLabel), width));
+        lines.push(rowSplit(`  ${sk.name} ${S.gray(`[${sk.scope}]`)}${qs}${ld}`, S.gray(tokLabel), width));
       }
       if (sorted.length > 20) {
         lines.push(`  ${S.gray(`… +${sorted.length - 20} more skills`)}`);
@@ -1177,13 +1233,20 @@ export function renderFullLines(snap, options = {}) {
   lines.push(hr(width, S));
 
   // Summary Hero
-  const usedTone = snap.usedPercent >= 85 ? 'bad' : snap.usedPercent >= 70 ? 'warn' : 'good';
+  const usedTok = Number(snap.usedTokens) || 0;
+  const usedTone =
+    usedTok >= 200000 || snap.usedPercent >= 80
+      ? 'bad'
+      : usedTok >= 80000 || snap.usedPercent >= 60
+        ? 'warn'
+        : 'good';
   const rawMax = Number(snap.modelMaxTokens || 0);
   const rawNote = rawMax > (snap.contextLimit || 0) ? S.gray(` (max ${fmtLimit(rawMax)})`) : '';
   const viewTag = S.gray(`[v] ${state.viewMode === 'grid' ? '10x10 Grid' : 'Bar'}`);
+  const tokStr = usedTone === 'good' ? S.bold(fmtTok(snap.usedTokens)) : S.bold(S.tone(usedTone, fmtTok(snap.usedTokens)));
   lines.push(
     rowSplit(
-      `${S.bold(S.tone(usedTone, `${snap.usedPercent}% used`))}  ${S.bold(fmtTok(snap.usedTokens))} ${S.gray('/')} ${fmtLimit(snap.contextLimit)}${rawNote}`,
+      `${S.bold(S.tone(usedTone, `${snap.usedPercent}% used`))}  ${tokStr} ${S.gray('/')} ${fmtLimit(snap.contextLimit)}${rawNote}`,
       viewTag,
       width
     )
@@ -1227,10 +1290,10 @@ export function renderFullLines(snap, options = {}) {
   }
 
   // 4 KPI Cards
-  lines.push('', hr(width, S, S.bold(t('effCache'))), ...renderKpiSection(snap, width, S, t));
+  lines.push('', hr(width, S, S.bold(t('effCache'))), ...renderKpiSection(snap, width, S, t, state.lang));
 
   // Guidance + History
-  const gLines = renderGuidanceSection(snap, width, S, state.showHistory, t);
+  const gLines = renderGuidanceSection(snap, width, S, state.showHistory, t, state.lang);
   if (gLines.length > 0) {
     lines.push('', ...gLines);
   }
@@ -1259,13 +1322,20 @@ export function renderCompactLines(snap, options = {}) {
   }
 
   const eff = snap.efficiency;
-  const usedTone = snap.usedPercent >= 85 ? 'bad' : snap.usedPercent >= 70 ? 'warn' : 'good';
+  const usedTok = Number(snap.usedTokens) || 0;
+  const usedTone =
+    usedTok >= 200000 || snap.usedPercent >= 80
+      ? 'bad'
+      : usedTok >= 80000 || snap.usedPercent >= 60
+        ? 'warn'
+        : 'good';
   const srcBadge = snap.source === 'cli' ? '[CLI]' : '[APP]';
   const modelName = snap.model?.label || snap.model?.id || 'Active model';
   const sessionCost =
     Number(snap.cost?.totalUsd) ||
     (snap.details?.modelUsage || []).reduce((acc, m) => acc + (Number(m.costUsd) || 0), 0);
 
+  const compactTokStr = usedTone === 'good' ? fmtTok(snap.usedTokens) : S.tone(usedTone, fmtTok(snap.usedTokens));
   const lines = [
     rowSplit(
       `${S.bold('AGY Context')} ${S.cyan(srcBadge)} ${S.gray(String(snap.conversationId).slice(0, 8))} · ${modelName}`,
@@ -1273,7 +1343,7 @@ export function renderCompactLines(snap, options = {}) {
       width
     ),
     rowSplit(
-      `${S.bold(S.tone(usedTone, `${snap.usedPercent}% used`))} (${fmtTok(snap.usedTokens)} / ${fmtLimit(snap.contextLimit)})`,
+      `${S.bold(S.tone(usedTone, `${snap.usedPercent}% used`))} (${compactTokStr} / ${fmtLimit(snap.contextLimit)})`,
       `Cache ${S.bold(`${eff.lastHit}%`)} · Eff ${S.tone(eff.scoreTone, `${eff.score}/100`)} · Saved ${S.green(fmtUsd(eff.cacheSavedUsd))}`,
       width
     ),
@@ -1322,8 +1392,11 @@ export function renderCompactLines(snap, options = {}) {
 
   // Primary guidance tip
   if (eff.tips?.[0]) {
-    const t = eff.tips[0];
-    lines.push(`  ${S.tone(t.tone, `◆ ${t.title}`)} — ${S.gray(t.detail)}`);
+    const tip = eff.tips[0];
+    const isTr = options.lang === 'tr';
+    const title = isTr && tip.titleTr ? tip.titleTr : tip.title;
+    const detail = isTr && tip.detailTr ? tip.detailTr : tip.detail;
+    lines.push(`  ${S.tone(tip.tone, `◆ ${title}`)} — ${S.gray(detail)}`);
   }
 
   return lines;
@@ -1338,7 +1411,13 @@ export function renderStatusLine(snap, options = {}) {
   if (!snap || !snap.found) return S.gray('Ctx: idle');
 
   const eff = snap.efficiency;
-  const usedTone = snap.usedPercent >= 85 ? 'bad' : snap.usedPercent >= 70 ? 'warn' : 'good';
+  const usedTok = Number(snap.usedTokens) || 0;
+  const usedTone =
+    usedTok >= 200000 || snap.usedPercent >= 80
+      ? 'bad'
+      : usedTok >= 80000 || snap.usedPercent >= 60
+        ? 'warn'
+        : 'good';
   const sessionCost =
     Number(snap.cost?.totalUsd) ||
     (snap.details?.modelUsage || []).reduce((acc, m) => acc + (Number(m.costUsd) || 0), 0);
@@ -1351,9 +1430,12 @@ export function renderStatusLine(snap, options = {}) {
     d30Cost > 0
       ? `${S.green(fmtUsd(sessionCost))} ${S.gray(`(30d ${fmtUsd(d30Cost)})`)}`
       : S.green(fmtUsd(sessionCost));
+  const statusTokStr = usedTone === 'good'
+    ? S.gray(`${fmtTok(snap.usedTokens)}/${fmtLimit(snap.contextLimit)}`)
+    : `${S.tone(usedTone, fmtTok(snap.usedTokens))}${S.gray(`/${fmtLimit(snap.contextLimit)}`)}`;
 
   const line1Parts = [
-    `${S.tone(usedTone, `Ctx ${snap.usedPercent}%`)} ${miniBar} ${S.gray(`${fmtTok(snap.usedTokens)}/${fmtLimit(snap.contextLimit)}`)}`,
+    `${S.tone(usedTone, `Ctx ${snap.usedPercent}%`)} ${miniBar} ${statusTokStr}`,
     `Cache ${S.bold(`${eff.lastHit}%`)}${savedStr}`,
     `Eff ${S.tone(eff.scoreTone, `${eff.score}`)}`,
     costStr,

@@ -11,6 +11,11 @@ Inspect your live Antigravity context window, prompt cache efficiency, real-time
    - **macOS / Linux:** `~/.gemini/config/plugins/context`
    - **Windows:** `%USERPROFILE%\.gemini\config\plugins\context`
 3. Restart Antigravity and open the panel via `/context` or the sidecar `+` button.
+4. *(Recommended)* Install the companion **[/handoff skill (`blx10/agy-handoff`)](https://github.com/blx10/agy-handoff)** (based on [u/ChillHeadz's Reddit workflow](https://www.reddit.com/r/google_antigravity/comments/1yigw49/comment/19tz5e7rd74kl/)) for 1-turn fresh-session handoffs at `80K–120K` phase boundaries:
+   ```bash
+   curl --create-dirs -fsSL https://raw.githubusercontent.com/blx10/agy-handoff/main/skills/handoff/SKILL.md \
+     -o ~/.gemini/config/skills/handoff/SKILL.md
+   ```
 
 ## Features
 

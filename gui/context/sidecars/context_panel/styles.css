@@ -490,6 +490,18 @@ button { cursor: pointer; }
   line-height: 1;
   color: var(--cx-fg);
 }
+.used-pct.tone-warn,
+#used-tok.tone-warn {
+  color: var(--tone-warn);
+}
+.used-pct.tone-bad,
+#used-tok.tone-bad {
+  color: var(--tone-bad);
+}
+#used-tok.tone-warn,
+#used-tok.tone-bad {
+  font-weight: 600;
+}
 .ratio-group {
   display: inline-flex;
   align-items: baseline;
@@ -622,6 +634,8 @@ button { cursor: pointer; }
 .guidance-card.tone-good { border-left-color: var(--tone-good); }
 .guidance-card.tone-warn { border-left-color: var(--tone-warn); }
 .guidance-card.tone-bad { border-left-color: var(--tone-bad); }
+.guidance-card.tone-warn .guidance-title { color: var(--tone-warn); }
+.guidance-card.tone-bad .guidance-title { color: var(--tone-bad); }
 
 .guidance-trigger {
   width: 100%;
@@ -706,6 +720,63 @@ button { cursor: pointer; }
   font-size: 0.75rem;
   color: var(--cx-fg-muted);
   flex-shrink: 0;
+}
+.guidance-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 8px;
+}
+.copy-cmd-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: 0.72rem;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--cx-primary) 38%, var(--cx-border));
+  background: var(--cx-surface-2, var(--cx-surface));
+  color: var(--cx-fg);
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+.copy-cmd-btn:hover {
+  background: var(--cx-hover);
+  border-color: var(--cx-primary);
+}
+.copy-cmd-btn.copied {
+  color: var(--tone-good);
+  border-color: var(--tone-good);
+}
+.skill-rec-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border-radius: 7px;
+  background: var(--cx-surface-2, var(--cx-surface));
+  border: 1px dashed color-mix(in srgb, var(--tone-warn) 45%, var(--cx-border));
+}
+.skill-rec-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.skill-rec-desc {
+  font-size: var(--t-meta);
+  color: var(--cx-fg-muted);
+  line-height: 1.35;
+}
+.skill-rec-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+.badge.rec {
+  color: var(--tone-warn);
+  border-color: color-mix(in srgb, var(--tone-warn) 45%, var(--cx-border));
 }
 
 /* 4. Tabbed Lower Workbench */

@@ -33,6 +33,13 @@ agy plugin install ./tui/context-tui
 
 Or copy `tui/context-tui` manually to `~/.gemini/config/plugins/context-tui`.
 
+*(Recommended)* Install the companion **[/handoff skill (`blx10/agy-handoff`)](https://github.com/blx10/agy-handoff)** (credit: [u/ChillHeadz](https://www.reddit.com/r/google_antigravity/comments/1yigw49/comment/19tz5e7rd74kl/)) so `80K–120K` / `120K–200K` / `200K+` advisories pair directly with `/handoff`:
+
+```bash
+curl --create-dirs -fsSL https://raw.githubusercontent.com/blx10/agy-handoff/main/skills/handoff/SKILL.md \
+  -o ~/.gemini/config/skills/handoff/SKILL.md
+```
+
 ## Usage
 
 - Inside `agy` CLI chat: type `/context-tui`

@@ -691,10 +691,15 @@ export function computeEfficiencyAndGuidance(snap) {
     (cats.skills || 0);
   const toolShare = used > 0 ? (cats.toolCalls || 0) / used : 0;
   const sinceLastCache = cats.sinceLastCache || 0;
+  const hasHandoffSkill = Array.isArray(details.skills) && details.skills.some((s) => s.name === 'handoff');
+  const HANDOFF_INSTALL_CMD =
+    'curl --create-dirs -fsSL https://raw.githubusercontent.com/blx10/agy-handoff/main/skills/handoff/SKILL.md -o ~/.gemini/config/skills/handoff/SKILL.md';
 
   let score = 100;
   if (turns >= 2) score -= Math.max(0, 90 - effHit) * 0.45;
-  if (usedPct > 65) score -= (usedPct - 65) * 1.1;
+  const pctPenalty = usedPct > 60 ? (usedPct - 60) * 1.0 : 0;
+  const tokPenalty = used > 80000 ? Math.min(38, ((used - 80000) / 10000) * 2.2) : 0;
+  score -= Math.max(pctPenalty, tokPenalty);
   if (toolShare > 0.35 && used > 20000) score -= (toolShare - 0.35) * 35;
   if (staticOverhead > 20000) score -= Math.min(18, ((staticOverhead - 20000) / 10000) * 4);
   score = Math.max(5, Math.min(100, Math.round(score)));
@@ -702,22 +707,55 @@ export function computeEfficiencyAndGuidance(snap) {
   const scoreTone = score >= 60 ? 'good' : score >= 40 ? 'warn' : 'bad';
   const scoreLabel =
     score >= 80 ? 'Optimal' : score >= 60 ? 'Good' : score >= 40 ? 'Watch' : 'High burn';
+  const scoreLabelTr =
+    score >= 80 ? 'Optimal' : score >= 60 ? 'İyi' : score >= 40 ? 'Dikkat' : 'Yüksek yakım';
 
   const tips = [];
+  let suggestedHandoffInstall = false;
 
-  if (usedPct >= 85) {
+  if (used >= 200000 || usedPct >= 80) {
+    const capTag = used >= 200000 ? '200K+' : `${usedPct}%`;
+    if (!hasHandoffSkill) suggestedHandoffInstall = true;
     tips.push({
       kind: 'context-bad',
       tone: 'bad',
-      title: `Context at ${usedPct}% (${fmtTok(snap.freeTokens)} left)`,
-      detail: 'Run /compact or start a new session soon to avoid heavy truncation and cache misses.',
+      title: `High quota burn & context rot (${capTag})`,
+      titleTr: `Yüksek kota yakımı ve bağlam çürümesi (${capTag})`,
+      detail: hasHandoffSkill
+        ? `Context is ${fmtTok(used)} (${usedPct}%). Above 200K, multi-step turns burn 4–5× quota and degrade rule adherence (don't wait for 70%). Run /handoff now.`
+        : `Context is ${fmtTok(used)} (${usedPct}%); turns burn 4–5× quota (don't wait for 70%). Install /handoff (github.com/blx10/agy-handoff) for 1-turn resume, or run /compact.`,
+      detailTr: hasHandoffSkill
+        ? `Bağlam ${fmtTok(used)} (%${usedPct}) oldu. 200K+ üzerinde çok adımlı her tur 4–5× kota yakar ve kural uyumunu düşürür (%70'i beklemeyin). Hemen /handoff ile taze oturuma geçin.`
+        : `Bağlam ${fmtTok(used)} (%${usedPct}) oldu; her tur 4–5× kota yakar (%70'i beklemeyin). Kayıpsız devir için /handoff becerisini kurun (github.com/blx10/agy-handoff) veya /compact çalıştırın.`,
     });
-  } else if (usedPct >= 70) {
+  } else if (used >= 120000 || usedPct >= 60) {
+    const bandTag = used >= 120000 ? '120K–200K' : `${usedPct}%`;
+    if (!hasHandoffSkill) suggestedHandoffInstall = true;
     tips.push({
-      kind: 'context-warn',
+      kind: 'handoff-heavy',
       tone: 'warn',
-      title: `Context at ${usedPct}% (${fmtTok(snap.freeTokens)} left)`,
-      detail: 'Good checkpoint to /compact before starting a large new subtask.',
+      title: `Context ${bandTag} · Finish active step, then /handoff`,
+      titleTr: `Bağlam ${bandTag} · Aktif adımı bitirip /handoff yapın`,
+      detail: hasHandoffSkill
+        ? `Context at ${fmtTok(used)} (${usedPct}%). Don't split mid-debug—finish the active step before 200K, then run /handoff. If the slice is done, run /handoff now.`
+        : `Context at ${fmtTok(used)} (${usedPct}%). Finish the active step before 200K and switch sessions; install /handoff (github.com/blx10/agy-handoff) for 1-turn resume.`,
+      detailTr: hasHandoffSkill
+        ? `Bağlam ${fmtTok(used)} (%${usedPct}). Hata ayıklamanın ortasındaysanız bölmeyin; adımı 200K'yı aşmadan tamamlayıp /handoff yapın. Adım bittiyse şimdi /handoff çalıştırın.`
+        : `Bağlam ${fmtTok(used)} (%${usedPct}). Aktif adımı 200K'dan önce bitirip yeni oturuma geçin; tek komutla devir için /handoff becerisini kurun (github.com/blx10/agy-handoff).`,
+    });
+  } else if (used >= 80000) {
+    if (!hasHandoffSkill) suggestedHandoffInstall = true;
+    tips.push({
+      kind: 'handoff-sweet',
+      tone: 'warn',
+      title: 'Context 80K–120K (sweet spot) · Phase-end /handoff',
+      titleTr: 'Bağlam 80K–120K (tatlı nokta) · Faz sonu /handoff',
+      detail: hasHandoffSkill
+        ? `Context at ${fmtTok(used)} (${usedPct}%). Waiting for 70% (~358K on 512K) multiplies quota burn. Run /handoff if a phase is done, or finish mid-task work up to 150K–200K.`
+        : `Context at ${fmtTok(used)} (${usedPct}%). Waiting for 70% on 512K+ multiplies quota burn. Install /handoff (github.com/blx10/agy-handoff) for lossless phase handoffs.`,
+      detailTr: hasHandoffSkill
+        ? `Bağlam ${fmtTok(used)} (%${usedPct}). 512K+ modellerde %70'i (~358K) beklemek kotayı katlar. Mantıksal adım bittiyse /handoff yapın; işin ortasındaysanız 150K–200K'ya dek bitirin.`
+        : `Bağlam ${fmtTok(used)} (%${usedPct}). 512K+ modellerde %70'i beklemek kotayı katlar. Faz sonunda kayıpsız yeni oturuma geçmek için /handoff kurun: github.com/blx10/agy-handoff`,
     });
   }
 
@@ -726,7 +764,9 @@ export function computeEfficiencyAndGuidance(snap) {
       kind: 'low-cache',
       tone: 'warn',
       title: `Low session cache hit (${effHit}%)`,
+      titleTr: `Düşük önbellek isabeti (%${effHit})`,
       detail: 'Avoid switching models or editing always-on rules/MCP servers mid-thread so prefixes stay cached.',
+      detailTr: 'Önek önbelleğini korumak için sohbet ortasında model değiştirmekten veya her zaman açık kural/MCP düzenlemekten kaçının.',
     });
   }
 
@@ -735,7 +775,9 @@ export function computeEfficiencyAndGuidance(snap) {
       kind: 'uncached-spike',
       tone: 'warn',
       title: `Heavy uncached spike (+${fmtTok(sinceLastCache)} last turn)`,
+      titleTr: `Yüksek önbelleksiz sıçrama (son tur +${fmtTok(sinceLastCache)})`,
       detail: 'Keep file reads and command outputs targeted to preserve prompt cache reuse.',
+      detailTr: 'Önbellek verimini korumak için dosya okumalarını ve komut çıktılarını hedefli tutun.',
     });
   }
 
@@ -744,7 +786,9 @@ export function computeEfficiencyAndGuidance(snap) {
       kind: 'tool-heavy',
       tone: 'warn',
       title: `Tool outputs use ${Math.round(toolShare * 100)}% of context`,
+      titleTr: `Araç çıktıları bağlamın %${Math.round(toolShare * 100)}'ini kaplıyor`,
       detail: 'Large command logs or full-file reads dominate history; inspect heaviest calls below.',
+      detailTr: 'Büyük komut logları veya tam dosya okumaları geçmişi şişiriyor; aşağıdaki en ağır çağrıları inceleyin.',
     });
   }
 
@@ -753,7 +797,20 @@ export function computeEfficiencyAndGuidance(snap) {
       kind: 'static-overhead',
       tone: 'warn',
       title: `Always-on overhead: ${fmtTok(staticOverhead)} (${fmtPct(staticOverhead, limit)})`,
+      titleTr: `Sabit başlangıç yükü: ${fmtTok(staticOverhead)} (${fmtPct(staticOverhead, limit)})`,
       detail: 'Disable unused MCP servers or move rare rules to on-demand triggers to reclaim quota.',
+      detailTr: 'Kotayı geri kazanmak için kullanılmayan MCP sunucularını kapatın veya nadir kuralları isteğe bağlı becerilere taşıyın.',
+    });
+  }
+
+  if (!hasHandoffSkill && !suggestedHandoffInstall && tips.length < 2) {
+    tips.push({
+      kind: 'handoff-recommend',
+      tone: used >= 50000 ? 'warn' : 'good',
+      title: 'Recommended skill · /handoff not installed',
+      titleTr: 'Önerilen beceri · /handoff kurulu değil',
+      detail: 'Install blx10/agy-handoff to resume in fresh sessions at ~80K–120K phase boundaries instead of waiting for 70%.',
+      detailTr: "512K+ pencerede %70'i beklemek yerine ~80K–120K faz sonlarında tek turda taze oturuma geçmek için kurun (github.com/blx10/agy-handoff).",
     });
   }
 
@@ -764,9 +821,15 @@ export function computeEfficiencyAndGuidance(snap) {
       title: turns <= 1
         ? `Fresh session · ${fmtTok(snap.freeTokens)} headroom`
         : `Efficient quota usage · ${effHit}% cache hit`,
+      titleTr: turns <= 1
+        ? `Taze oturum · ${fmtTok(snap.freeTokens)} boş alan`
+        : `Verimli kota kullanımı · %${effHit} önbellek`,
       detail: cacheSavedUsd > 0.001
-        ? `Caching saved ~${fmtUsd(cacheSavedUsd)} this session; keep working in this thread until ~70% full.`
-        : 'Prefix cache is warm and context pressure is low; safe to continue in this thread.',
+        ? `Caching saved ~${fmtUsd(cacheSavedUsd)} this session; run /handoff at a phase boundary around ~80K–120K instead of waiting for 70%.`
+        : 'Prefix cache is warm and context pressure is low; continue here until a phase boundary around ~80K–120K.',
+      detailTr: cacheSavedUsd > 0.001
+        ? `Önbellek bu oturumda ~${fmtUsd(cacheSavedUsd)} korudu; %70'i beklemek yerine ~80K–120K faz sonlarında /handoff ile taze oturuma geçin.`
+        : 'Önek önbelleği sıcak ve bağlam baskısı düşük; ~80K–120K faz sonuna kadar bu sohbette güvenle devam edin.',
     });
   }
 
@@ -778,8 +841,11 @@ export function computeEfficiencyAndGuidance(snap) {
     score,
     scoreTone,
     scoreLabel,
+    scoreLabelTr,
     tips: tips.slice(0, 2),
     staticOverhead,
+    hasHandoffSkill,
+    handoffInstallCmd: HANDOFF_INSTALL_CMD,
   };
 }
 
@@ -877,7 +943,9 @@ export function recordGuidanceHistory(snap, tips) {
         kind,
         tone: tip.tone || 'good',
         title: tip.title,
+        titleTr: tip.titleTr || tip.title,
         detail: tip.detail || '',
+        detailTr: tip.detailTr || tip.detail || '',
         step,
         at: Date.now(),
       });

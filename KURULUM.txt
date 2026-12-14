@@ -1,4 +1,4 @@
-AGY Context Plugin (v1.8.0) - GUI & TUI Kurulum
+AGY Context Plugin (v1.13.0) - GUI & TUI Kurulum
 
 Gereksinim: Node.js kurulu olmalidir (node -v).
 Not: Her iki eklenti de her yuklenisinde GitHub'dan yeni versiyon kontrolu yapar ve otomatik guncellenir (devre disi birakmak icin AGY_CONTEXT_NO_AUTO_UPDATE=1).
@@ -27,3 +27,11 @@ Not: Her iki eklenti de her yuklenisinde GitHub'dan yeni versiyon kontrolu yapar
        "stack_with_default": true
      }
    }
+
+--- 3. Onerilen Ek Beceri: /handoff (Kota Koruyucu) ---
+512K-1M pencereli modellerde %70 dolulugu (~358K+) beklemek haftalik kotayi 4-5 kat hizli yakar ve baglam curumesine (context rot) yol acar. Eklenti, ~80K-120K faz sonlarinda (veya aktif hata ayiklamada 120K-200K bitiminde) taze oturuma tek turda gecis icin /handoff becerisini otomatik algilar ve onerir.
+
+Global kurulum (App + agy CLI + IDE ortak):
+   curl --create-dirs -fsSL https://raw.githubusercontent.com/blx10/agy-handoff/main/skills/handoff/SKILL.md \
+     -o ~/.gemini/config/skills/handoff/SKILL.md
+Repo & Kaynak: https://github.com/blx10/agy-handoff (Orijinal tasarim: u/ChillHeadz - Reddit r/google_antigravity)

@@ -669,15 +669,19 @@
       (cats.skills || 0);
     const toolShare = used > 0 ? (cats.toolCalls || 0) / used : 0;
     const sinceLastCache = cats.sinceLastCache || 0;
+    const isTr = state.lang === 'tr';
+    const hasHandoffSkill = Array.isArray(details.skills) && details.skills.some((s) => s.name === 'handoff');
+    const HANDOFF_INSTALL_CMD =
+      'curl --create-dirs -fsSL https://raw.githubusercontent.com/blx10/agy-handoff/main/skills/handoff/SKILL.md -o ~/.gemini/config/skills/handoff/SKILL.md';
 
-    // 0-100 efficiency score blending cache reuse, remaining headroom, tool footprint, and static overhead
+    // 0-100 efficiency score blending cache reuse, context token/pct pressure, tool footprint, and static overhead
     let score = 100;
     if (turns >= 2) {
       score -= Math.max(0, 90 - effHit) * 0.45;
     }
-    if (usedPct > 65) {
-      score -= (usedPct - 65) * 1.1;
-    }
+    const pctPenalty = usedPct > 60 ? (usedPct - 60) * 1.0 : 0;
+    const tokPenalty = used > 80000 ? Math.min(38, ((used - 80000) / 10000) * 2.2) : 0;
+    score -= Math.max(pctPenalty, tokPenalty);
     if (toolShare > 0.35 && used > 20000) {
       score -= (toolShare - 0.35) * 35;
     }
@@ -687,24 +691,74 @@
     score = Math.max(5, Math.min(100, Math.round(score)));
 
     const scoreTone = score >= 60 ? 'good' : score >= 40 ? 'warn' : 'bad';
-    const scoreLabel =
-      score >= 80 ? 'Optimal' : score >= 60 ? 'Good' : score >= 40 ? 'Watch' : 'High burn';
+    const scoreLabel = isTr
+      ? (score >= 80 ? 'Optimal' : score >= 60 ? 'İyi' : score >= 40 ? 'Dikkat' : 'Yüksek yakım')
+      : (score >= 80 ? 'Optimal' : score >= 60 ? 'Good' : score >= 40 ? 'Watch' : 'High burn');
 
     const tips = [];
+    let suggestedHandoffInstall = false;
 
-    if (usedPct >= 85) {
+    if (used >= 200000 || usedPct >= 80) {
+      const capTag = used >= 200000 ? '200K+' : `${usedPct}%`;
+      if (!hasHandoffSkill) suggestedHandoffInstall = true;
       tips.push({
         kind: 'context-bad',
         tone: 'bad',
-        title: `Context at ${usedPct}% (${fmtTok(snap.freeTokens)} left)`,
-        detail: 'Run /compact or start a new session soon to avoid heavy truncation and cache misses.',
+        title: isTr
+          ? `Yüksek kota yakımı ve bağlam çürümesi (${capTag})`
+          : `High quota burn & context rot (${capTag})`,
+        detail: hasHandoffSkill
+          ? (isTr
+            ? `Bağlam ${fmtTok(used)} (%${usedPct}) oldu. 200K+ üzerinde çok adımlı her tur 4–5× kota yakar ve kural uyumunu düşürür (%70'i beklemeyin). Hemen /handoff ile taze oturuma geçin.`
+            : `Context is ${fmtTok(used)} (${usedPct}%). Above 200K, multi-step turns burn 4–5× quota and degrade rule adherence (don't wait for 70%). Run /handoff now.`)
+          : (isTr
+            ? `Bağlam ${fmtTok(used)} (%${usedPct}) oldu; her tur 4–5× kota yakar (%70'i beklemeyin). Kayıpsız devir için /handoff becerisini kurun (github.com/blx10/agy-handoff) veya /compact çalıştırın.`
+            : `Context is ${fmtTok(used)} (${usedPct}%); turns burn 4–5× quota (don't wait for 70%). Install /handoff (github.com/blx10/agy-handoff) for 1-turn resume, or run /compact.`),
+        copyCmd: hasHandoffSkill ? '/handoff' : HANDOFF_INSTALL_CMD,
+        copyLabel: hasHandoffSkill
+          ? (isTr ? '/handoff kopyala' : 'Copy /handoff')
+          : (isTr ? '/handoff kurulum komutunu kopyala' : 'Copy /handoff install cmd'),
       });
-    } else if (usedPct >= 70) {
+    } else if (used >= 120000 || usedPct >= 60) {
+      const bandTag = used >= 120000 ? '120K–200K' : `${usedPct}%`;
+      if (!hasHandoffSkill) suggestedHandoffInstall = true;
       tips.push({
-        kind: 'context-warn',
+        kind: 'handoff-heavy',
         tone: 'warn',
-        title: `Context at ${usedPct}% (${fmtTok(snap.freeTokens)} left)`,
-        detail: 'Good checkpoint to /compact before starting a large new subtask.',
+        title: isTr
+          ? `Bağlam ${bandTag} · Aktif adımı bitirip /handoff yapın`
+          : `Context ${bandTag} · Finish active step, then /handoff`,
+        detail: hasHandoffSkill
+          ? (isTr
+            ? `Bağlam ${fmtTok(used)} (%${usedPct}). Hata ayıklamanın ortasındaysanız bölmeyin; adımı 200K'yı aşmadan tamamlayıp /handoff yapın. Adım bittiyse şimdi /handoff çalıştırın.`
+            : `Context at ${fmtTok(used)} (${usedPct}%). Don't split mid-debug—finish the active step before 200K, then run /handoff. If the slice is done, run /handoff now.`)
+          : (isTr
+            ? `Bağlam ${fmtTok(used)} (%${usedPct}). Aktif adımı 200K'dan önce bitirip yeni oturuma geçin; tek komutla devir için /handoff becerisini kurun (github.com/blx10/agy-handoff).`
+            : `Context at ${fmtTok(used)} (${usedPct}%). Finish the active step before 200K and switch sessions; install /handoff (github.com/blx10/agy-handoff) for 1-turn resume.`),
+        copyCmd: hasHandoffSkill ? '/handoff' : HANDOFF_INSTALL_CMD,
+        copyLabel: hasHandoffSkill
+          ? (isTr ? '/handoff kopyala' : 'Copy /handoff')
+          : (isTr ? '/handoff kurulum komutunu kopyala' : 'Copy /handoff install cmd'),
+      });
+    } else if (used >= 80000) {
+      if (!hasHandoffSkill) suggestedHandoffInstall = true;
+      tips.push({
+        kind: 'handoff-sweet',
+        tone: 'warn',
+        title: isTr
+          ? 'Bağlam 80K–120K (tatlı nokta) · Faz sonu /handoff'
+          : 'Context 80K–120K (sweet spot) · Phase-end /handoff',
+        detail: hasHandoffSkill
+          ? (isTr
+            ? `Bağlam ${fmtTok(used)} (%${usedPct}). 512K+ modellerde %70'i (~358K) beklemek kotayı katlar. Mantıksal adım bittiyse /handoff yapın; işin ortasındaysanız 150K–200K'ya dek bitirin.`
+            : `Context at ${fmtTok(used)} (${usedPct}%). Waiting for 70% (~358K on 512K) multiplies quota burn. Run /handoff if a phase is done, or finish mid-task work up to 150K–200K.`)
+          : (isTr
+            ? `Bağlam ${fmtTok(used)} (%${usedPct}). 512K+ modellerde %70'i beklemek kotayı katlar. Faz sonunda kayıpsız yeni oturuma geçmek için /handoff kurun: github.com/blx10/agy-handoff`
+            : `Context at ${fmtTok(used)} (${usedPct}%). Waiting for 70% on 512K+ multiplies quota burn. Install /handoff (github.com/blx10/agy-handoff) for lossless phase handoffs.`),
+        copyCmd: hasHandoffSkill ? '/handoff' : HANDOFF_INSTALL_CMD,
+        copyLabel: hasHandoffSkill
+          ? (isTr ? '/handoff kopyala' : 'Copy /handoff')
+          : (isTr ? '/handoff kurulum komutunu kopyala' : 'Copy /handoff install cmd'),
       });
     }
 
@@ -712,8 +766,10 @@
       tips.push({
         kind: 'low-cache',
         tone: 'warn',
-        title: `Low session cache hit (${effHit}%)`,
-        detail: 'Avoid switching models or editing always-on rules/MCP servers mid-thread so prefixes stay cached.',
+        title: isTr ? `Düşük önbellek isabeti (%${effHit})` : `Low session cache hit (${effHit}%)`,
+        detail: isTr
+          ? 'Önek önbelleğini korumak için sohbet ortasında model değiştirmekten veya her zaman açık kural/MCP düzenlemekten kaçının.'
+          : 'Avoid switching models or editing always-on rules/MCP servers mid-thread so prefixes stay cached.',
       });
     }
 
@@ -721,8 +777,12 @@
       tips.push({
         kind: 'uncached-spike',
         tone: 'warn',
-        title: `Heavy uncached spike (+${fmtTok(sinceLastCache)} last turn)`,
-        detail: 'Keep file reads and command outputs targeted to preserve prompt cache reuse.',
+        title: isTr
+          ? `Yüksek önbelleksiz sıçrama (son tur +${fmtTok(sinceLastCache)})`
+          : `Heavy uncached spike (+${fmtTok(sinceLastCache)} last turn)`,
+        detail: isTr
+          ? 'Önbellek verimini korumak için dosya okumalarını ve komut çıktılarını hedefli tutun.'
+          : 'Keep file reads and command outputs targeted to preserve prompt cache reuse.',
         targetSec: hasSectionItems('sec-tools', details) ? 'sec-tools' : '',
       });
     }
@@ -731,8 +791,12 @@
       tips.push({
         kind: 'tool-heavy',
         tone: 'warn',
-        title: `Tool outputs use ${Math.round(toolShare * 100)}% of context`,
-        detail: 'Large command logs or full-file reads dominate history; inspect heaviest calls below.',
+        title: isTr
+          ? `Araç çıktıları bağlamın %${Math.round(toolShare * 100)}'ini kaplıyor`
+          : `Tool outputs use ${Math.round(toolShare * 100)}% of context`,
+        detail: isTr
+          ? 'Büyük komut logları veya tam dosya okumaları geçmişi şişiriyor; aşağıdaki en ağır çağrıları inceleyin.'
+          : 'Large command logs or full-file reads dominate history; inspect heaviest calls below.',
         targetSec: hasSectionItems('sec-tools', details) ? 'sec-tools' : '',
       });
     }
@@ -745,9 +809,26 @@
       tips.push({
         kind: 'static-overhead',
         tone: 'warn',
-        title: `Always-on overhead: ${fmtTok(staticOverhead)} (${fmtPct(staticOverhead, limit)})`,
-        detail: 'Disable unused MCP servers or move rare rules to on-demand triggers to reclaim quota.',
+        title: isTr
+          ? `Sabit başlangıç yükü: ${fmtTok(staticOverhead)} (${fmtPct(staticOverhead, limit)})`
+          : `Always-on overhead: ${fmtTok(staticOverhead)} (${fmtPct(staticOverhead, limit)})`,
+        detail: isTr
+          ? 'Kotayı geri kazanmak için kullanılmayan MCP sunucularını kapatın veya nadir kuralları isteğe bağlı becerilere taşıyın.'
+          : 'Disable unused MCP servers or move rare rules to on-demand triggers to reclaim quota.',
         targetSec: target,
+      });
+    }
+
+    if (!hasHandoffSkill && !suggestedHandoffInstall && tips.length < 2) {
+      tips.push({
+        kind: 'handoff-recommend',
+        tone: used >= 50000 ? 'warn' : 'good',
+        title: isTr ? 'Önerilen beceri · /handoff kurulu değil' : 'Recommended skill · /handoff not installed',
+        detail: isTr
+          ? '512K+ pencerede %70\'i beklemek yerine ~80K–120K faz sonlarında tek turda taze oturuma geçmek için kurun (github.com/blx10/agy-handoff).'
+          : 'Install blx10/agy-handoff to resume in fresh sessions at ~80K–120K phase boundaries instead of waiting for 70%.',
+        copyCmd: HANDOFF_INSTALL_CMD,
+        copyLabel: isTr ? '/handoff kurulum komutunu kopyala' : 'Copy /handoff install cmd',
       });
     }
 
@@ -755,12 +836,20 @@
       tips.push({
         kind: 'healthy',
         tone: 'good',
-        title: turns <= 1
-          ? `Fresh session · ${fmtTok(snap.freeTokens)} headroom`
-          : `Efficient quota usage · ${effHit}% cache hit`,
+        title: isTr
+          ? (turns <= 1
+            ? `Taze oturum · ${fmtTok(snap.freeTokens)} boş alan`
+            : `Verimli kota kullanımı · %${effHit} önbellek`)
+          : (turns <= 1
+            ? `Fresh session · ${fmtTok(snap.freeTokens)} headroom`
+            : `Efficient quota usage · ${effHit}% cache hit`),
         detail: cacheSavedUsd > 0.001
-          ? `Caching saved ~${fmtUsd(cacheSavedUsd)} this session; keep working in this thread until ~70% full.`
-          : 'Prefix cache is warm and context pressure is low; safe to continue in this thread.',
+          ? (isTr
+            ? `Önbellek bu oturumda ~${fmtUsd(cacheSavedUsd)} korudu; %70'i beklemek yerine ~80K–120K faz sonlarında /handoff ile taze oturuma geçin.`
+            : `Caching saved ~${fmtUsd(cacheSavedUsd)} this session; run /handoff at a phase boundary around ~80K–120K instead of waiting for 70%.`)
+          : (isTr
+            ? 'Önek önbelleği sıcak ve bağlam baskısı düşük; ~80K–120K faz sonuna kadar bu sohbette güvenle devam edin.'
+            : 'Prefix cache is warm and context pressure is low; continue here until a phase boundary around ~80K–120K.'),
       });
     }
 
@@ -774,6 +863,8 @@
       scoreLabel,
       tips: tips.slice(0, 2),
       staticOverhead,
+      hasHandoffSkill,
+      handoffInstallCmd: HANDOFF_INSTALL_CMD,
     };
   }
 
@@ -1025,8 +1116,13 @@
     const eff = computeEfficiencyAndGuidance(snap);
     const plan = getActivePlan(snap);
 
+    const usedTok = Number(snap.usedTokens) || 0;
     const cacheTone = eff.effHit >= 75 ? 'good' : eff.effHit >= 50 ? 'warn' : 'bad';
-    const headroomTone = usedPct >= 85 ? 'bad' : usedPct >= 70 ? 'warn' : 'good';
+    const headroomTone = (usedTok >= 200000 || usedPct >= 80)
+      ? 'bad'
+      : (usedTok >= 80000 || usedPct >= 60)
+        ? 'warn'
+        : 'good';
     const cacheSub = eff.hasSessionCache
       ? `${eff.effHit}% sess · ${fmtTok(cache.cachedTokens || 0)}`
       : cache.lastPromptTokens > 0
@@ -1098,10 +1194,18 @@
     const history = recordGuidanceHistory(snap, eff.tips);
     const primaryTip = eff.tips[0] || {
       tone: 'good',
-      title: 'Healthy context balance',
-      detail: 'No overhead warnings recorded yet.',
+      title: state.lang === 'tr' ? 'Dengeli bağlam kullanımı' : 'Healthy context balance',
+      detail: state.lang === 'tr' ? 'Henüz bir uyarı kaydedilmedi.' : 'No overhead warnings recorded yet.',
     };
     const primaryTone = primaryTip.tone || 'good';
+    const histWord = state.lang === 'tr' ? 'Geçmiş' : 'History';
+    const primaryActionHtml = primaryTip.copyCmd
+      ? `
+        <div class="guidance-actions">
+          <button type="button" class="copy-cmd-btn mono" data-copy-cmd="${esc(primaryTip.copyCmd)}" title="${esc(primaryTip.copyCmd)}">${esc(primaryTip.copyLabel || 'Copy')}</button>
+        </div>
+      `
+      : '';
     const extraTipsHtml = eff.tips.slice(1).map((tip) => `
       <div class="guidance-hist-row">
         <span class="guidance-hist-main">
@@ -1138,10 +1242,11 @@
           <button type="button" class="guidance-trigger" data-toggle-guidance-history aria-expanded="${state.guidanceHistoryOpen}">
             <div class="guidance-row-head">
               <span class="guidance-title">${esc(primaryTip.title)}</span>
-              <span class="guidance-hist-badge mono">History (${history.length}) <span class="hist-chev">▾</span></span>
+              <span class="guidance-hist-badge mono">${esc(histWord)} (${history.length}) <span class="hist-chev">▾</span></span>
             </div>
             <span class="guidance-detail">${esc(primaryTip.detail)}</span>
           </button>
+          ${primaryActionHtml}
           ${historyHtml}
         </div>
       `
@@ -2307,34 +2412,62 @@
       })
       .join('');
 
-    // 4. Skills (loaded first, then sorted by bodyTokens)
+    // 4. Skills (loaded first, then sorted by bodyTokens) + /handoff recommendation
     const sortedSkills = [...d.skills].sort(
       (a, b) => Number(b.loaded) - Number(a.loaded) || b.bodyTokens - a.bodyTokens
     );
-    $('sec-skills').classList.toggle('hidden', sortedSkills.length === 0);
-    if (sortedSkills.length > 0) visibleSections++;
-    $('count-skills').textContent = String(sortedSkills.length);
-    $('body-skills').innerHTML = sortedSkills
-      .map((sk) => {
-        const canOpen = sk.path && allowed[sk.path];
-        const tokLabel = sk.loaded
-          ? `${fmtTok(sk.indexTokens)} idx · ${fmtTok(sk.bodyTokens)} read`
-          : `${fmtTok(sk.indexTokens)} idx · ${fmtTok(sk.bodyTokens)} def`;
-        return `
-          <div class="item-row">
-            <div class="item-main">
-              <span class="item-name">${esc(sk.name)}</span>
-              <span class="badge">${esc(sk.scope)}</span>
-              ${sk.loaded ? '<span class="badge loaded">loaded</span>' : ''}
-            </div>
-            <div class="item-right">
-              <span class="item-tok num">${tokLabel}</span>
-              ${canOpen ? `<button type="button" class="open-btn" data-open-file="${esc(sk.path)}" title="Open SKILL.md">${OPEN_ICON}</button>` : ''}
-            </div>
+    const hasHandoff = sortedSkills.some((sk) => sk.name === 'handoff');
+    const handoffInstallCmd =
+      'curl --create-dirs -fsSL https://raw.githubusercontent.com/blx10/agy-handoff/main/skills/handoff/SKILL.md -o ~/.gemini/config/skills/handoff/SKILL.md';
+    const isTrSkills = state.lang === 'tr';
+    const handoffBannerHtml = !hasHandoff
+      ? `
+        <div class="skill-rec-card">
+          <div class="skill-rec-head">
+            <span class="item-name mono">/handoff</span>
+            <span class="badge rec">${isTrSkills ? 'önerilen' : 'recommended'}</span>
           </div>
-        `;
-      })
-      .join('');
+          <div class="skill-rec-desc">${
+            isTrSkills
+              ? '80K–120K faz sonlarında %70\'i beklemeden taze oturuma tek turda geçerek haftalık kotayı korur (github.com/blx10/agy-handoff · u/ChillHeadz).'
+              : 'Preserves weekly quota by resuming in a fresh session in 1 turn at 80K–120K phase boundaries (github.com/blx10/agy-handoff · u/ChillHeadz).'
+          }</div>
+          <div class="skill-rec-actions">
+            <button type="button" class="copy-cmd-btn mono" data-copy-cmd="${esc(handoffInstallCmd)}" title="${esc(handoffInstallCmd)}">${
+              isTrSkills ? 'Kurulum komutunu kopyala' : 'Copy install command'
+            }</button>
+          </div>
+        </div>
+      `
+      : '';
+    $('sec-skills').classList.toggle('hidden', false);
+    visibleSections++;
+    $('count-skills').textContent = String(sortedSkills.length);
+    $('body-skills').innerHTML =
+      handoffBannerHtml +
+      sortedSkills
+        .map((sk) => {
+          const canOpen = sk.path && allowed[sk.path];
+          const isHandoffRow = sk.name === 'handoff';
+          const tokLabel = sk.loaded
+            ? `${fmtTok(sk.indexTokens)} idx · ${fmtTok(sk.bodyTokens)} read`
+            : `${fmtTok(sk.indexTokens)} idx · ${fmtTok(sk.bodyTokens)} def`;
+          return `
+            <div class="item-row">
+              <div class="item-main">
+                <span class="item-name">${esc(sk.name)}</span>
+                <span class="badge">${esc(sk.scope)}</span>
+                ${isHandoffRow ? `<span class="badge loaded">${isTrSkills ? 'kota koruyucu' : 'quota-saver'}</span>` : ''}
+                ${sk.loaded ? '<span class="badge loaded">loaded</span>' : ''}
+              </div>
+              <div class="item-right">
+                <span class="item-tok num">${tokLabel}</span>
+                ${canOpen ? `<button type="button" class="open-btn" data-open-file="${esc(sk.path)}" title="Open SKILL.md">${OPEN_ICON}</button>` : ''}
+              </div>
+            </div>
+          `;
+        })
+        .join('');
 
     // 5. Agents & subagents
     const agentRows = [];
@@ -2471,8 +2604,21 @@
     $('panel').classList.remove('hidden');
     renderLiveQuota(snap);
 
-    $('used-pct').textContent = `${snap.usedPercent}%`;
-    $('used-tok').textContent = fmtTok(snap.usedTokens);
+    const usedTok = Number(snap.usedTokens) || 0;
+    const usedPct = Number(snap.usedPercent) || 0;
+    const ctxTone = (usedTok >= 200000 || usedPct >= 80)
+      ? 'bad'
+      : (usedTok >= 80000 || usedPct >= 60)
+        ? 'warn'
+        : '';
+    const usedPctEl = $('used-pct');
+    const usedTokEl = $('used-tok');
+    usedPctEl.textContent = `${snap.usedPercent}%`;
+    usedTokEl.textContent = fmtTok(snap.usedTokens);
+    usedPctEl.classList.toggle('tone-warn', ctxTone === 'warn');
+    usedPctEl.classList.toggle('tone-bad', ctxTone === 'bad');
+    usedTokEl.classList.toggle('tone-warn', ctxTone === 'warn');
+    usedTokEl.classList.toggle('tone-bad', ctxTone === 'bad');
 
     const cpCount = snap.compaction?.count || 0;
     const cpSaved = snap.compaction?.totalSavedTokens || 0;
@@ -2587,6 +2733,51 @@
   });
 
   document.addEventListener('click', (e) => {
+    const copyBtn = e.target.closest('[data-copy-cmd]');
+    if (copyBtn) {
+      e.stopPropagation();
+      const text = copyBtn.dataset.copyCmd || '';
+      if (!text) return;
+      const doneMsg = state.lang === 'tr' ? '✔ Kopyalandı' : '✔ Copied';
+      const orig = copyBtn.dataset.origLabel || copyBtn.textContent;
+      copyBtn.dataset.origLabel = orig;
+      const markCopied = () => {
+        copyBtn.textContent = doneMsg;
+        copyBtn.classList.add('copied');
+        setTimeout(() => {
+          copyBtn.textContent = orig;
+          copyBtn.classList.remove('copied');
+        }, 1600);
+      };
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(text).then(markCopied).catch(() => {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+            markCopied();
+          } catch {}
+        });
+      } else {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+          markCopied();
+        } catch {}
+      }
+      return;
+    }
     const tabBtn = e.target.closest('[data-main-tab]');
     if (tabBtn) {
       setMainTab(tabBtn.dataset.mainTab);
