@@ -56,6 +56,7 @@ const I18N = {
     secModels: 'Agent & model usage',
     secCost: 'Total cost',
     secCaveman: 'Caveman savings',
+    secHandoff: 'Handoff savings',
     secTools: 'Tool calls',
     secMcp: 'MCP tools',
     secRules: 'Rules & memory',
@@ -121,6 +122,7 @@ const I18N = {
     secModels: 'Ajan & model kullanımı',
     secCost: 'Toplam maliyet',
     secCaveman: 'Caveman tasarrufu',
+    secHandoff: 'Handoff tasarrufu',
     secTools: 'Araç çağrıları',
     secMcp: 'MCP araçları',
     secRules: 'Kurallar & hafıza',
@@ -931,7 +933,8 @@ function renderDrillDownSections(snap, width, S, state, t) {
           width
         )
       );
-      if ((active.cavemanSavedUsd || 0) > 0 || (active.cavemanSavedTokens || 0) > 0) {
+      const hasCmSaved = (active.cavemanSavedUsd || 0) > 0 || (active.cavemanSavedTokens || 0) > 0;
+      if (hasCmSaved) {
         const cmVal = fmtCostOrQuota(active.cavemanSavedUsd || 0);
         lines.push(
           rowSplit(
@@ -940,6 +943,34 @@ function renderDrillDownSections(snap, width, S, state, t) {
             width
           )
         );
+      }
+      const hasHoSaved = (active.handoffSavedUsd || 0) > 0 || (active.handoffSavedTokens || 0) > 0;
+      if (hasHoSaved || hasCmSaved || snap.handoff?.installed || snap.handoff?.exported) {
+        if (hasHoSaved) {
+          const hoVal = fmtCostOrQuota(active.handoffSavedUsd || 0);
+          lines.push(
+            rowSplit(
+              `  ${S.gray(t('secHandoff'))} ${S.yellow(`~${fmtTok(active.handoffSavedTokens || 0)} tok`)}`,
+              S.yellow(hoVal.startsWith('~') ? hoVal : `~${hoVal}`),
+              width
+            )
+          );
+        } else {
+          const isTrCost = state.lang === 'tr';
+          const idleRight =
+            activeRange === 'session' && snap.handoff?.exported
+              ? (isTrCost
+                ? `devredildi (~${fmtTok(snap.handoff.avoidedCarryPerTurn || 0)}/tur)`
+                : `exported (~${fmtTok(snap.handoff.avoidedCarryPerTurn || 0)}/turn)`)
+              : (isTrCost ? 'hazır (/handoff)' : 'ready (/handoff)');
+          lines.push(
+            rowSplit(
+              `  ${S.gray(t('secHandoff'))} ${S.gray('0 tok')}`,
+              S.gray(idleRight),
+              width
+            )
+          );
+        }
       }
       if (active.byModel?.length) {
         const pLabel = activeRange === 'session' ? t('periodSession') : activeRange === 'today' ? t('periodToday') : activeRange === '7d' ? t('period7d') : activeRange === '30d' ? t('period30d') : t('periodAll');
@@ -1024,6 +1055,64 @@ function renderDrillDownSections(snap, width, S, state, t) {
         rowSplit(
           `  Est. net savings`,
           `${S.tone(cm.netSavedTokens >= 0 ? 'good' : 'warn', `${netSign}${fmtTok(netAbs)}`)}${hasRate ? ` · ${S.tone(usd.netSavedUsd >= 0 ? 'good' : 'warn', fmtUsdSigned(usd.netSavedUsd))}` : ''} ${S.gray(`vs ${fmtTok(cm.estimatedBaselineTokens)}`)}`,
+          width
+        )
+      );
+    }
+  }
+
+  // [f] Handoff savings (right below Caveman savings)
+  const ho = snap.handoff;
+  if (ho && (ho.installed || ho.active || ho.exported)) {
+    const isOpen = open.has('f');
+    const usd = snap.handoffUsd || { grossSavedUsd: 0, overheadUsd: 0, netSavedUsd: 0, inRatePer1M: 0, cachedRatePer1M: 0 };
+    const isTrHo = state.lang === 'tr';
+    const badge = ho.active
+      ? `~${fmtTok(ho.grossSavedTokens)} saved${usd.grossSavedUsd > 0 ? ` · ${S.green(`~${fmtUsd(usd.grossSavedUsd)}`)}` : ''}`
+      : ho.exported
+        ? S.yellow(isTrHo ? `devredildi · ~${fmtTok(ho.avoidedCarryPerTurn)}/tur` : `exported · ~${fmtTok(ho.avoidedCarryPerTurn)}/turn`)
+        : S.gray(isTrHo ? 'hazır' : 'ready');
+    lines.push(sectionHeader('f', t('secHandoff'), badge, isOpen, width, S));
+    if (isOpen) {
+      const netSign = (ho.netSavedTokens || 0) >= 0 ? '+' : '-';
+      const netAbs = Math.abs(ho.netSavedTokens || 0);
+      const hasRate = usd.inRatePer1M > 0;
+      const rightTarget = ho.active
+        ? `~${fmtTok(ho.avoidedCarryPerTurn)}/call avoided`
+        : ho.exported
+          ? `~${fmtTok(ho.avoidedCarryPerTurn)}/call next chat`
+          : '80K–120K phase target';
+      const callsDetail = ho.active
+        ? `${ho.resumedTurns} (${ho.coldSavedTurns} cold · ${ho.warmSavedTurns} cached · prior ${fmtTok(ho.parentBaselineTokens)})`
+        : ho.exported
+          ? `exported at ${fmtTok(ho.parentBaselineTokens)} (${ho.handoffFile || 'handoff.md'})`
+          : (isTrHo ? 'henüz /handoff ile devralınmadı' : 'not resumed from /handoff yet');
+      lines.push(
+        rowSplit(
+          `  Status: ${S.bold(ho.mode)}${ho.parentMatched ? S.green(' (exact parent)') : ''}`,
+          rightTarget,
+          width
+        )
+      );
+      lines.push(rowSplit(`  Resumed calls`, callsDetail, width));
+      lines.push(
+        rowSplit(
+          `  Est. input saved (gross)`,
+          `~${fmtTok(ho.grossSavedTokens)}${ho.active ? ` (${ho.effectiveReductionPct}%)` : ''}${usd.grossSavedUsd > 0 ? ` · ${S.green(`~${fmtUsd(usd.grossSavedUsd)}`)}` : ''}`,
+          width
+        )
+      );
+      lines.push(
+        rowSplit(
+          `  Handoff overhead (skill + doc)`,
+          `${fmtTok(ho.overheadTokens)} (${fmtTok(ho.skillOverheadTokens)} + ${fmtTok(ho.handoffDocTokens)})${hasRate && usd.overheadUsd > 0 ? ` · ${fmtUsd(usd.overheadUsd)}` : ''}`,
+          width
+        )
+      );
+      lines.push(
+        rowSplit(
+          `  Est. net savings`,
+          `${S.tone((ho.netSavedTokens || 0) >= 0 ? 'good' : 'warn', `${netSign}${fmtTok(netAbs)}`)}${hasRate ? ` · ${S.tone(usd.netSavedUsd >= 0 ? 'good' : 'warn', fmtUsdSigned(usd.netSavedUsd))}` : ''} ${S.gray(ho.active ? `vs ${fmtTok(ho.estimatedBaselineTokens)}` : '1-turn resume')}`,
           width
         )
       );
@@ -1341,7 +1430,7 @@ export function renderFullLines(snap, options = {}) {
   // Drill-down sections
   const ddLines = renderDrillDownSections(snap, width, S, state, t);
   if (ddLines.length > 0) {
-    lines.push('', hr(width, S, `${S.bold(t('details'))} ${S.gray('[1-9,0] toggle · [a] all')}`), ...ddLines);
+    lines.push('', hr(width, S, `${S.bold(t('details'))} ${S.gray('[1-9,0,f] toggle · [a] all')}`), ...ddLines);
   }
 
   return lines;
@@ -1422,8 +1511,17 @@ export function renderCompactLines(snap, options = {}) {
   if (tc && tc.sessionCount > 0) {
     const d30 = tc.last30Days;
     const cm = snap.caveman?.active ? ` · Caveman ~${fmtTok(snap.caveman.grossSavedTokens)} saved` : '';
+    const ho = snap.handoff?.active && snap.handoff.grossSavedTokens > 0
+      ? ` · Handoff ~${fmtTok(snap.handoff.grossSavedTokens)} saved`
+      : snap.handoff?.exported
+        ? ` · Handoff exported (~${fmtTok(snap.handoff.avoidedCarryPerTurn)}/t)`
+        : (tc.handoffSavedTokens || 0) > 0
+          ? ` · Handoff all ~${fmtTok(tc.handoffSavedTokens)}`
+          : snap.handoff?.installed
+            ? ' · Handoff ready'
+            : '';
     lines.push(
-      `  History: 30d ${S.green(fmtUsd(d30?.totalCostUsd || 0))} (${d30?.sessionCount || 0}s) · All ${S.green(fmtUsd(tc.totalCostUsd))} (${tc.sessionCount}s)${cm}`
+      `  History: 30d ${S.green(fmtUsd(d30?.totalCostUsd || 0))} (${d30?.sessionCount || 0}s) · All ${S.green(fmtUsd(tc.totalCostUsd))} (${tc.sessionCount}s)${cm}${ho}`
     );
   }
 
@@ -1510,6 +1608,9 @@ export function renderStatusLine(snap, options = {}) {
 
   if (snap.caveman?.active && snap.caveman.grossSavedTokens > 0) {
     line2Parts.push(S.cyan(`Caveman ~${fmtTok(snap.caveman.grossSavedTokens)}`));
+  }
+  if (snap.handoff?.active && snap.handoff.grossSavedTokens > 0) {
+    line2Parts.push(S.cyan(`Handoff ~${fmtTok(snap.handoff.grossSavedTokens)}`));
   }
 
   const catShorts = [

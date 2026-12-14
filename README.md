@@ -22,9 +22,9 @@ Both plugins are self-contained, zero-dependency bundles (Node.js 22+ or Bun) sh
 - **Usage, cost & PAYG tracking**: Inspect usage across **Conv**, **Today**, **7 days**, **30 days**, or **All time**; toggle between **Quota %** and **API-equivalent USD**; track **Quota plan** and **Pay-As-You-Go (PAYG)** API usage separately; view per-model breakdowns and top conversations.
 - **Quota efficiency & calibration**: Tracks weekly and 5h `Tokens / 1%` and estimated `100%` quota budget per cycle in SQLite, comparing live cycles against your historical baseline.
 - **Multi-account & subagent attribution**: Filter SQLite stats by account (or `All`) and automatically include swarm, teamwork, and nested subagent usage in conversation totals.
-- **Caveman savings**: Estimates gross & net token and cost/quota savings when Caveman mode is active.
+- **Caveman & Handoff savings**: Estimates gross & net output savings from Caveman mode and avoided multi-turn carried input/cache tokens & quota/USD savings from `/handoff` resumed sessions across **Conv**, **Today**, **7d**, **30d**, and **All time**.
 - **Customization & i18n (GUI)**: Settings popover with **EN / TR** language switcher, `A− / A+` font-size scaling, custom plan budget calibration, and plugin version badge.
-- **Full drill-downs**: Agent & model usage, Caveman savings, heaviest Tool calls, MCP tools (active & deferred), Rules & memory, Skills, Agents & subagents, Artifacts, and Context growth sparkline.
+- **Full drill-downs**: Agent & model usage, Caveman savings, Handoff savings, heaviest Tool calls, MCP tools (active & deferred), Rules & memory, Skills, Agents & subagents, Artifacts, and Context growth sparkline.
 - **Automatic GitHub updates**: Checks `blx10/AGY-Context-Plugin` on load and installs newer versions automatically in place (disable with `AGY_CONTEXT_NO_AUTO_UPDATE=1` or `--no-auto-update`).
 - **100% local telemetry**: Reads local Antigravity transcripts and SQLite databases on your machine — no conversation data is ever sent anywhere.
 
@@ -53,7 +53,7 @@ Both plugins are self-contained, zero-dependency bundles (Node.js 22+ or Bun) sh
    # Or with Bun for faster startup:
    bun ~/.gemini/config/plugins/context-tui/bin/context-tui.mjs
    ```
-   Interactive keys: `v` Bar/Grid · `p` Conv/30d/All · `e` Expand sub-rows · `h` Guidance history · `1-9,0` / `a` Drill-downs · `c` Switch conversation · `r` Refresh · `u` Update · `q` Quit.
+   Interactive keys: `v` Bar/Grid · `p` Conv/30d/All · `e` Expand sub-rows · `h` Guidance history · `1-9,0,f` / `a` Drill-downs · `c` Switch conversation · `r` Refresh · `u` Update · `q` Quit.
 4. *(Optional)* Add the live 2-line context bar to the `agy` CLI status bar in `~/.gemini/antigravity-cli/settings.json` (uses stale-while-revalidate disk caching for ~50ms updates with Bun / ~140ms with Node):
    ```json
    {

@@ -1,4 +1,4 @@
-AGY Context Plugin (v1.14.0) - GUI & TUI Kurulum
+AGY Context Plugin (v1.15.0) - GUI & TUI Kurulum
 
 Gereksinim: Node.js kurulu olmalidir (node -v).
 Not: Her iki eklenti de her yuklenisinde GitHub'dan yeni versiyon kontrolu yapar ve otomatik guncellenir (devre disi birakmak icin AGY_CONTEXT_NO_AUTO_UPDATE=1).
@@ -19,7 +19,7 @@ Not: Her iki eklenti de her yuklenisinde GitHub'dan yeni versiyon kontrolu yapar
    node ~/.gemini/config/plugins/context-tui/bin/context-tui.mjs
    node ~/.gemini/config/plugins/context-tui/bin/context-tui.mjs --pane
    Kisa yollar: [v] Bar/Grid, [p] Donem, [e] Alt satirlar, [h] Gecmis,
-                [1-9,0/a] Detaylar, [c] Sohbet degistir, [r] Yenile, [u] Guncelle, [q] Cikis
+                [1-9,0,f/a] Detaylar, [c] Sohbet degistir, [r] Yenile, [u] Guncelle, [q] Cikis
 4. (Opsiyonel) agy alt durum cubuguna 2 satirlik canli ozet eklemek icin ~/.gemini/antigravity-cli/settings.json:
    {
      "statusLine": {

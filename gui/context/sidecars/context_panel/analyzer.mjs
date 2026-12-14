@@ -1674,6 +1674,351 @@ function computeCavemanSavings(steps, customizations) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Phase Handoff Savings Estimation (Parent->Child Carried Context Avoidance)
+// ---------------------------------------------------------------------------
+
+const DEFAULT_HANDOFF_PARENT_BASELINE = 100_000;
+const MIN_HANDOFF_AVOIDED_PER_CALL = 20_000;
+const REAL_HANDOFF_PATH_RE =
+  /(?:[A-Za-z]:[\\\/]|\/|~\/)?(?:[\w.-]+[\\\/])*(handoff-[a-zA-Z0-9](?:[a-zA-Z0-9_-]|\.[a-zA-Z0-9_-]){2,}\.md)(?![.\w-])/i;
+const RESUME_FROM_PATH_RE =
+  /\bResume\s+from\s+([^\s<>()`"']*handoff-[a-zA-Z0-9](?:[a-zA-Z0-9_-]|\.[a-zA-Z0-9_-]){2,}\.md)(?![.\w-])/i;
+const CMD_WRITE_HANDOFF_RE =
+  /(?:(?:^|[\s;&|])1?>+\s*|\btee\s+(?:-a\s+)?)["']?([^\s"'<>|;&]*handoff-[a-zA-Z0-9](?:[a-zA-Z0-9_-]|\.[a-zA-Z0-9_-]){2,}\.md)(?![.\w-])/i;
+const CMD_READ_HANDOFF_RE =
+  /(?:^|[\s;&|])(?:cat|head|sed|less)\s+(?:-[^\s;&|]+\s+)*["']?([^\s"'<>|;&]*handoff-[a-zA-Z0-9](?:[a-zA-Z0-9_-]|\.[a-zA-Z0-9_-]){2,}\.md)(?![.\w-])/i;
+
+function isValidHandoffBasename(base) {
+  if (!base || base.includes('..') || base.includes('<') || base.includes('>')) return false;
+  if (/[-_.]skill\.md$/i.test(base) || /[-_.]readme\.md$/i.test(base)) return false;
+  return /^handoff-[a-zA-Z0-9]/i.test(base) && /\.md$/i.test(base);
+}
+
+function extractRealHandoffFile(text) {
+  if (!text || typeof text !== 'string') return null;
+  const rm = RESUME_FROM_PATH_RE.exec(text);
+  if (rm) {
+    const fullPath = unquote(rm[1]);
+    const base = basename(fullPath);
+    if (isValidHandoffBasename(base)) {
+      return { fullPath, baseKey: base.toLowerCase(), baseName: base, explicitResume: true };
+    }
+  }
+  const pm = REAL_HANDOFF_PATH_RE.exec(text);
+  if (pm) {
+    const fullPath = unquote(pm[0]);
+    const base = pm[1];
+    if (isValidHandoffBasename(base)) {
+      return { fullPath, baseKey: base.toLowerCase(), baseName: base, explicitResume: false };
+    }
+  }
+  return null;
+}
+
+function isInlinePastedHandoffDoc(userText) {
+  if (!userText || typeof userText !== 'string') return false;
+  if (/^\s*---\s*\n\s*name\s*:\s*handoff\b/i.test(userText)) return false; // SKILL.md definition, not a handoff
+  if (/(?:^|\n)#\s*Phase\s+Handoff\b/i.test(userText) && /\b(?:Repo State|Next Step|Active File Map)\b/i.test(userText)) {
+    return true;
+  }
+  return /\bSettled:\s/i.test(userText) && /\bActive File Map\b/i.test(userText) && /\bNext Step\b/i.test(userText);
+}
+
+let handoffExportCache = { builtAt: 0, byFile: new Map() };
+
+function getHandoffExportIndex() {
+  const now = Date.now();
+  if (now - handoffExportCache.builtAt < 20_000) return handoffExportCache.byFile;
+  const byFile = new Map();
+  const home = homedir();
+  const brainRoots = [
+    join(home, '.gemini', 'antigravity', 'brain'),
+    join(home, '.gemini', 'antigravity-cli', 'brain'),
+  ];
+
+  for (const brainRoot of brainRoots) {
+    let convIds = [];
+    try {
+      convIds = readdirSync(brainRoot);
+    } catch {
+      continue;
+    }
+    for (const cid of convIds) {
+      if (!ID_RE.test(cid)) continue;
+      const logsDir = join(brainRoot, cid, '.system_generated', 'logs');
+      const compactPath = join(logsDir, 'transcript.jsonl');
+      const fullPath = join(logsDir, 'transcript_full.jsonl');
+      const p = existsSync(compactPath) ? compactPath : existsSync(fullPath) ? fullPath : '';
+      if (!p) continue;
+      let raw = '';
+      try {
+        raw = readFileSync(p, 'utf-8');
+      } catch {
+        continue;
+      }
+      if (!raw.includes('handoff-')) continue;
+
+      let maxPrompt = 0;
+      const exportedKeys = new Set();
+      for (const line of raw.split('\n')) {
+        if (!line.trim()) continue;
+        let s;
+        try {
+          s = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (s.type !== 'PLANNER_RESPONSE') continue;
+        const promptTok = (s.input_tokens || 0) + (s.cache_read_tokens || 0);
+        if (promptTok > maxPrompt) maxPrompt = promptTok;
+        for (const tc of Array.isArray(s.tool_calls) ? s.tool_calls : []) {
+          const tName = tc?.name || '';
+          const args = tc?.args && typeof tc.args === 'object' ? tc.args : {};
+          if (tName === 'write_file' || tName === 'create_file' || tName === 'write_to_file') {
+            const target = unquote(args.Path || args.AbsolutePath || args.TargetFile || '');
+            const hit = extractRealHandoffFile(target);
+            if (hit && basename(target).toLowerCase() === hit.baseKey) {
+              exportedKeys.add(hit.baseKey);
+            }
+          } else if (tName === 'run_command' && typeof args.CommandLine === 'string') {
+            const wm = CMD_WRITE_HANDOFF_RE.exec(args.CommandLine);
+            if (wm) {
+              const hit = extractRealHandoffFile(wm[1]);
+              if (hit) exportedKeys.add(hit.baseKey);
+            }
+          }
+        }
+        if (typeof s.content === 'string' && s.content.includes('Resume from')) {
+          const hit = extractRealHandoffFile(s.content);
+          if (hit && hit.explicitResume) exportedKeys.add(hit.baseKey);
+        }
+      }
+      if (maxPrompt > 0 && exportedKeys.size > 0) {
+        for (const key of exportedKeys) {
+          const prev = byFile.get(key);
+          if (!prev || maxPrompt > prev.promptTokens) {
+            byFile.set(key, { convId: cid, promptTokens: maxPrompt });
+          }
+        }
+      }
+    }
+  }
+
+  handoffExportCache = { builtAt: now, byFile };
+  return byFile;
+}
+
+function scanStepsForHandoffEvents(steps, convId) {
+  const writtenInSelf = new Set();
+  let exported = false;
+  let exportedFile = '';
+  let exportedFullPath = '';
+  let exportedAtTokens = 0;
+
+  let resumed = false;
+  let resumeStepIdx = -1;
+  let resumedFile = '';
+  let resumedFullPath = '';
+  let inlinePasteTokens = 0;
+  let runningMaxPrompt = 0;
+
+  for (let idx = 0; idx < steps.length; idx++) {
+    const st = steps[idx];
+    if (st.type === 'USER_INPUT' && typeof st.content === 'string') {
+      const hit = extractRealHandoffFile(st.content);
+      if (hit && !writtenInSelf.has(hit.baseKey) && !resumed) {
+        resumed = true;
+        resumeStepIdx = idx;
+        resumedFile = hit.baseName;
+        resumedFullPath = hit.fullPath;
+      } else if (!resumed && isInlinePastedHandoffDoc(st.content)) {
+        resumed = true;
+        resumeStepIdx = idx;
+        inlinePasteTokens = estTextTokens(st.content);
+      }
+      continue;
+    }
+
+    if (st.type !== 'PLANNER_RESPONSE') continue;
+    const promptTok = (st.input_tokens || 0) + (st.cache_read_tokens || 0);
+    if (promptTok > runningMaxPrompt) runningMaxPrompt = promptTok;
+
+    for (const tc of Array.isArray(st.tool_calls) ? st.tool_calls : []) {
+      const tName = tc?.name || '';
+      const args = tc?.args && typeof tc.args === 'object' ? tc.args : {};
+      const target = unquote(args.Path || args.AbsolutePath || args.TargetFile || '');
+
+      if (tName === 'write_file' || tName === 'create_file' || tName === 'write_to_file') {
+        const hit = extractRealHandoffFile(target);
+        if (hit && basename(target).toLowerCase() === hit.baseKey) {
+          writtenInSelf.add(hit.baseKey);
+          exported = true;
+          exportedFile = hit.baseName;
+          exportedFullPath = target;
+          exportedAtTokens = Math.max(exportedAtTokens, runningMaxPrompt);
+        }
+      } else if (tName === 'read_file' || tName === 'view_file') {
+        const hit = extractRealHandoffFile(target);
+        if (hit && basename(target).toLowerCase() === hit.baseKey && !writtenInSelf.has(hit.baseKey) && !resumed) {
+          resumed = true;
+          resumeStepIdx = idx;
+          resumedFile = hit.baseName;
+          resumedFullPath = target;
+        }
+      } else if (tName === 'run_command' && typeof args.CommandLine === 'string') {
+        const wm = CMD_WRITE_HANDOFF_RE.exec(args.CommandLine);
+        if (wm) {
+          const hit = extractRealHandoffFile(wm[1]);
+          if (hit) {
+            writtenInSelf.add(hit.baseKey);
+            exported = true;
+            exportedFile = hit.baseName;
+            exportedFullPath = hit.fullPath;
+            exportedAtTokens = Math.max(exportedAtTokens, runningMaxPrompt);
+          }
+        } else if (!resumed) {
+          const rm = CMD_READ_HANDOFF_RE.exec(args.CommandLine);
+          if (rm) {
+            const hit = extractRealHandoffFile(rm[1]);
+            if (hit && !writtenInSelf.has(hit.baseKey)) {
+              resumed = true;
+              resumeStepIdx = idx;
+              resumedFile = hit.baseName;
+              resumedFullPath = hit.fullPath;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let parentConvId = '';
+  let parentBaselineTokens = 0;
+  let parentMatched = false;
+  if (resumed && resumedFile) {
+    const idxMap = getHandoffExportIndex();
+    const match = idxMap.get(resumedFile.toLowerCase());
+    if (match && match.convId !== convId && match.promptTokens > 0) {
+      parentConvId = match.convId;
+      parentBaselineTokens = match.promptTokens;
+      parentMatched = true;
+    }
+  }
+
+  return {
+    exported,
+    exportedFile,
+    exportedFullPath,
+    exportedAtTokens,
+    resumed,
+    resumeStepIdx,
+    resumedFile,
+    resumedFullPath,
+    inlinePasteTokens,
+    parentConvId,
+    parentBaselineTokens,
+    parentMatched,
+  };
+}
+
+function computeHandoffSavings(steps, customizations, convId) {
+  const handoffSkill = (customizations.skills || []).find((s) => s.name === 'handoff');
+  const installed = Boolean(handoffSkill);
+  const skillIndexTokens = handoffSkill ? handoffSkill.indexTokens || 0 : 0;
+  const skillBodyTokens = handoffSkill && handoffSkill.loaded ? handoffSkill.bodyTokens || 0 : 0;
+  const skillOverheadTokens = skillIndexTokens + skillBodyTokens;
+
+  const ev = scanStepsForHandoffEvents(steps, convId);
+  let handoffDocTokens = 0;
+  if (ev.resumed) {
+    if (ev.resumedFullPath && isAbsolute(ev.resumedFullPath) && existsSync(ev.resumedFullPath)) {
+      const { text } = readCached(ev.resumedFullPath, 128 * 1024);
+      if (text) handoffDocTokens = estTextTokens(text);
+    }
+    if (!handoffDocTokens) {
+      handoffDocTokens = ev.inlinePasteTokens > 0 ? ev.inlinePasteTokens : 550;
+    }
+  }
+
+  let firstResumedPromptTokens = 0;
+  let resumedTurns = 0;
+  let coldSavedTurns = 0;
+  let warmSavedTurns = 0;
+  let actualPromptTokens = 0;
+
+  if (ev.resumed && ev.resumeStepIdx >= 0) {
+    for (let i = ev.resumeStepIdx; i < steps.length; i++) {
+      const st = steps[i];
+      if (st.type !== 'PLANNER_RESPONSE') continue;
+      const inp = st.input_tokens || 0;
+      const cache = st.cache_read_tokens || 0;
+      const prompt = inp + cache;
+      if (prompt <= 0) continue;
+      if (resumedTurns === 0) firstResumedPromptTokens = prompt;
+      resumedTurns += 1;
+      actualPromptTokens += prompt;
+      if (resumedTurns === 1 || cache === 0) coldSavedTurns += 1;
+      else warmSavedTurns += 1;
+    }
+  }
+
+  let parentBaselineTokens = ev.parentBaselineTokens;
+  if (ev.resumed && resumedTurns > 0) {
+    if (!ev.parentMatched || parentBaselineTokens <= firstResumedPromptTokens + MIN_HANDOFF_AVOIDED_PER_CALL) {
+      parentBaselineTokens = Math.max(
+        DEFAULT_HANDOFF_PARENT_BASELINE,
+        firstResumedPromptTokens + 55_000
+      );
+    }
+  } else if (ev.exported) {
+    parentBaselineTokens = ev.exportedAtTokens;
+  }
+
+  const avoidedCarryPerTurn = ev.resumed && resumedTurns > 0
+    ? Math.max(MIN_HANDOFF_AVOIDED_PER_CALL, parentBaselineTokens - firstResumedPromptTokens)
+    : ev.exported && ev.exportedAtTokens > 32_000
+      ? Math.max(MIN_HANDOFF_AVOIDED_PER_CALL, ev.exportedAtTokens - 30_000)
+      : 0;
+
+  const grossSavedTokens = ev.resumed && resumedTurns > 0 ? avoidedCarryPerTurn * resumedTurns : 0;
+  const overheadTokens = skillOverheadTokens + (ev.resumed ? handoffDocTokens : 0);
+  const netSavedTokens = grossSavedTokens - overheadTokens;
+  const estimatedBaselineTokens = actualPromptTokens + grossSavedTokens;
+  const effectiveReductionPct = estimatedBaselineTokens > 0
+    ? Number(((grossSavedTokens / estimatedBaselineTokens) * 100).toFixed(1))
+    : 0;
+  const active = ev.resumed && resumedTurns > 0;
+  const mode = active ? 'resumed' : ev.exported ? 'exported' : installed ? 'ready' : 'off';
+
+  return {
+    installed,
+    active,
+    resumed: ev.resumed,
+    exported: ev.exported,
+    mode,
+    parentMatched: ev.parentMatched,
+    parentConvId: ev.parentConvId,
+    handoffFile: ev.resumedFile || ev.exportedFile || '',
+    parentBaselineTokens,
+    firstResumedPromptTokens,
+    avoidedCarryPerTurn,
+    resumedTurns,
+    coldSavedTurns,
+    warmSavedTurns,
+    actualPromptTokens,
+    estimatedBaselineTokens,
+    grossSavedTokens,
+    skillIndexTokens,
+    skillBodyTokens,
+    skillOverheadTokens,
+    handoffDocTokens,
+    overheadTokens,
+    netSavedTokens,
+    effectiveReductionPct,
+  };
+}
+
 /**
  * Analyze a conversation's transcript + active/deferred customizations.
  */
@@ -2348,12 +2693,40 @@ export async function analyzeConversation(appData, convId, options = {}) {
     m.cavemanSavedUsd = (caveman.savedUsd || 0) * share;
   }
 
+  const handoff = computeHandoffSavings(steps, customizations, convId);
+  let hoInRate = 0;
+  let hoCachedRate = 0;
+  for (const m of rateSource) {
+    if (!hoInRate && typeof m.rates?.input === 'number') hoInRate = m.rates.input;
+    if (!hoCachedRate && typeof m.rates?.cachedInput === 'number') hoCachedRate = m.rates.cachedInput;
+  }
+  if (!hoCachedRate && hoInRate > 0) hoCachedRate = hoInRate * 0.25;
+  handoff.savedUsd = handoff.active
+    ? (handoff.avoidedCarryPerTurn / 1_000_000) *
+      (handoff.coldSavedTurns * hoInRate + handoff.warmSavedTurns * hoCachedRate)
+    : 0;
+
+  const totalOwnPrompt = ownModelUsage.reduce(
+    (acc, m) => acc + (Number(m.inputTokens) || 0) + (Number(m.cachedTokens) || 0),
+    0
+  );
+  for (const m of ownModelUsage) {
+    const promptShare = totalOwnPrompt > 0
+      ? ((Number(m.inputTokens) || 0) + (Number(m.cachedTokens) || 0)) / totalOwnPrompt
+      : totalOwnTurns > 0
+        ? (Number(m.turns) || 0) / totalOwnTurns
+        : 0;
+    m.handoffSavedTokens = Math.round((handoff.grossSavedTokens || 0) * promptShare);
+    m.handoffSavedUsd = (handoff.savedUsd || 0) * promptShare;
+  }
+
   return {
     conversationId: convId,
     found: true,
     exact: plannerIndices.length > 0 && !justCompactedPendingPlanner,
     billing,
     caveman,
+    handoff,
     model: {
       id: resolvedModelId,
       label: resolvedModelLabel,
@@ -2489,17 +2862,18 @@ export function summarizeConversationUsage(appData, convId, pricingConfig = load
   let cavemanMode = isGlobalCavemanRuleActive() ? 'caveman' : 'off';
   let cavemanSavedTokens = 0;
   let cavemanSavedUsd = 0;
-  let lineIdx = 0;
+  let handoffSavedTokens = 0;
+  let handoffSavedUsd = 0;
 
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    let s;
-    try {
-      s = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const curIdx = lineIdx++;
+  const parsedSteps = parseTranscriptSteps(text);
+  const hoEv = text.includes('handoff-') || text.includes('Phase Handoff')
+    ? scanStepsForHandoffEvents(parsedSteps, convId)
+    : { resumed: false, resumeStepIdx: -1, parentMatched: false, parentBaselineTokens: 0 };
+  let hoResumedCalls = 0;
+  let hoAvoidedPerCall = 0;
+
+  for (let curIdx = 0; curIdx < parsedSteps.length; curIdx++) {
+    const s = parsedSteps[curIdx];
     if (s.created_at) lastStepAt = s.created_at;
     if (s.type === 'USER_INPUT') {
       cavemanMode = detectCavemanModeDirective(s.content, cavemanMode);
@@ -2537,6 +2911,27 @@ export function summarizeConversationUsage(appData, convId, pricingConfig = load
       }
     }
 
+    let turnHoTok = 0;
+    let turnHoUsd = 0;
+    if (hoEv.resumed && curIdx >= hoEv.resumeStepIdx) {
+      hoResumedCalls += 1;
+      if (hoResumedCalls === 1) {
+        const firstPrompt = inp + cache;
+        const parentBase =
+          hoEv.parentMatched && hoEv.parentBaselineTokens > firstPrompt + MIN_HANDOFF_AVOIDED_PER_CALL
+            ? hoEv.parentBaselineTokens
+            : Math.max(DEFAULT_HANDOFF_PARENT_BASELINE, firstPrompt + 55_000);
+        hoAvoidedPerCall = Math.max(MIN_HANDOFF_AVOIDED_PER_CALL, parentBase - firstPrompt);
+      }
+      turnHoTok = hoAvoidedPerCall;
+      const inR = Number(turnCost.rates?.input) || 0;
+      const cR = typeof turnCost.rates?.cachedInput === 'number' ? turnCost.rates.cachedInput : inR * 0.25;
+      const effR = hoResumedCalls === 1 || cache === 0 ? inR : cR;
+      turnHoUsd = (turnHoTok / 1_000_000) * effR;
+      handoffSavedTokens += turnHoTok;
+      handoffSavedUsd += turnHoUsd;
+    }
+
     const key = `${slug}|${billingMode}`;
     let entry = ownMap.get(key);
     if (!entry) {
@@ -2555,6 +2950,8 @@ export function summarizeConversationUsage(appData, convId, pricingConfig = load
         outputCostUsd: 0,
         cavemanSavedTokens: 0,
         cavemanSavedUsd: 0,
+        handoffSavedTokens: 0,
+        handoffSavedUsd: 0,
       };
       ownMap.set(key, entry);
     }
@@ -2569,6 +2966,8 @@ export function summarizeConversationUsage(appData, convId, pricingConfig = load
     entry.outputCostUsd += turnCost.outputCostUsd;
     entry.cavemanSavedTokens += turnCmTok;
     entry.cavemanSavedUsd += turnCmUsd;
+    entry.handoffSavedTokens += turnHoTok;
+    entry.handoffSavedUsd += turnHoUsd;
   }
 
   return {
@@ -2579,6 +2978,8 @@ export function summarizeConversationUsage(appData, convId, pricingConfig = load
     ownModelUsage: [...ownMap.values()],
     cavemanSavedTokens,
     cavemanSavedUsd,
+    handoffSavedTokens,
+    handoffSavedUsd,
     lastStepAt,
   };
 }

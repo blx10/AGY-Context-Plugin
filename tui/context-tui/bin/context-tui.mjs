@@ -41,7 +41,7 @@ const updater = createUpdater({
   pluginRoot: PLUGIN_ROOT,
   subpath: 'tui/context-tui',
 });
-const ALL_SECTION_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
+const ALL_SECTION_KEYS = ['1', '2', '3', 'f', '4', '5', '6', '7', '8', '9', '0'];
 
 function printHelp() {
   console.log(`AGY Context TUI (v${VERSION})
@@ -74,7 +74,7 @@ Options:
   --qh-group <g>      Quota efficiency group: gemini | 3p (default: gemini)
   --qh-window <w>     Quota efficiency window: weekly | 5h (default: weekly)
   --lang <l>          UI language: en | tr (default: en)
-  --all               Expand all 10 drill-down sections in snapshot mode
+  --all               Expand all 11 drill-down sections in snapshot mode
   --expand            Expand inline sub-rows (agentResponses & toolCalls)
   --history           Show guidance history in snapshot mode
   --workspace <path>  Include workspace path for rules/skills discovery (repeatable)
@@ -90,7 +90,7 @@ Interactive Keys:
   P        Cycle plan (Auto/Free/Pro/Ultra)   A        Cycle account filter (All / accounts)
   t / w    Quota Eff group (Gem/3P) / (7d/5h) l        Toggle language (EN / TR)
   e        Expand/collapse sub-rows           h        Toggle Guidance History
-  1-9, 0   Toggle drill-down section          a        Expand/collapse all sections
+  1-9,0,f  Toggle drill-down section          a        Expand/collapse all sections
   ↑/↓ j/k  Scroll up/down                     PgUp/Dn  Page scroll
   c        Switch conversation                r        Force refresh (+ live quota)
   u        Check & install GitHub update      q        Quit`);

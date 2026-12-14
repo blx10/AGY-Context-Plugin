@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { getSidecarDataDir } from './pricing.mjs';
 
 const ID_RE = /^[0-9a-f-]{8,}$/i;
-const STORE_SCHEMA_TAG = 'v3';
+const STORE_SCHEMA_TAG = 'v4';
 
 function is3pModelId(modelId) {
   const s = String(modelId || '').toLowerCase();
@@ -74,6 +74,8 @@ export class CostStore {
         output_cost_usd REAL NOT NULL DEFAULT 0,
         caveman_saved_tokens INTEGER NOT NULL DEFAULT 0,
         caveman_saved_usd REAL NOT NULL DEFAULT 0,
+        handoff_saved_tokens INTEGER NOT NULL DEFAULT 0,
+        handoff_saved_usd REAL NOT NULL DEFAULT 0,
         last_step_at TEXT,
         updated_at INTEGER NOT NULL
       );
@@ -94,6 +96,8 @@ export class CostStore {
         output_cost_usd REAL NOT NULL DEFAULT 0,
         caveman_saved_tokens INTEGER NOT NULL DEFAULT 0,
         caveman_saved_usd REAL NOT NULL DEFAULT 0,
+        handoff_saved_tokens INTEGER NOT NULL DEFAULT 0,
+        handoff_saved_usd REAL NOT NULL DEFAULT 0,
         PRIMARY KEY (conversation_id, model_id, billing_mode),
         FOREIGN KEY (conversation_id) REFERENCES sessions(conversation_id) ON DELETE CASCADE
       );
@@ -173,6 +177,12 @@ export class CostStore {
     if (!cols.has('caveman_saved_usd')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN caveman_saved_usd REAL NOT NULL DEFAULT 0');
     }
+    if (!cols.has('handoff_saved_tokens')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN handoff_saved_tokens INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!cols.has('handoff_saved_usd')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN handoff_saved_usd REAL NOT NULL DEFAULT 0');
+    }
 
     // Migrate quota_cycles to composite PK (account_id, group_kind, window_kind, cycle_key)
     const qcCols = new Set(this.db.prepare('PRAGMA table_info(quota_cycles)').all().map((r) => r.name));
@@ -244,6 +254,8 @@ export class CostStore {
           output_cost_usd REAL NOT NULL DEFAULT 0,
           caveman_saved_tokens INTEGER NOT NULL DEFAULT 0,
           caveman_saved_usd REAL NOT NULL DEFAULT 0,
+          handoff_saved_tokens INTEGER NOT NULL DEFAULT 0,
+          handoff_saved_usd REAL NOT NULL DEFAULT 0,
           PRIMARY KEY (conversation_id, model_id, billing_mode),
           FOREIGN KEY (conversation_id) REFERENCES sessions(conversation_id) ON DELETE CASCADE
         );
@@ -268,6 +280,8 @@ export class CostStore {
         ['output_cost_usd', 'REAL NOT NULL DEFAULT 0'],
         ['caveman_saved_tokens', 'INTEGER NOT NULL DEFAULT 0'],
         ['caveman_saved_usd', 'REAL NOT NULL DEFAULT 0'],
+        ['handoff_saved_tokens', 'INTEGER NOT NULL DEFAULT 0'],
+        ['handoff_saved_usd', 'REAL NOT NULL DEFAULT 0'],
       ];
       for (const [col, def] of extraModelCols) {
         if (!modelCols.has(col)) {
@@ -352,8 +366,9 @@ export class CostStore {
         turns, input_tokens, cached_tokens, output_tokens, total_tokens,
         cost_usd, input_cost_usd, cached_cost_usd, output_cost_usd,
         caveman_saved_tokens, caveman_saved_usd,
+        handoff_saved_tokens, handoff_saved_usd,
         last_step_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(conversation_id) DO UPDATE SET
         account_id = CASE WHEN sessions.account_id != '' THEN sessions.account_id ELSE excluded.account_id END,
         transcript_mtime = excluded.transcript_mtime,
@@ -370,6 +385,8 @@ export class CostStore {
         output_cost_usd = excluded.output_cost_usd,
         caveman_saved_tokens = excluded.caveman_saved_tokens,
         caveman_saved_usd = excluded.caveman_saved_usd,
+        handoff_saved_tokens = excluded.handoff_saved_tokens,
+        handoff_saved_usd = excluded.handoff_saved_usd,
         last_step_at = excluded.last_step_at,
         updated_at = excluded.updated_at
     `);
@@ -382,8 +399,9 @@ export class CostStore {
         conversation_id, model_id, billing_mode, model_label, turns,
         input_tokens, cached_tokens, output_tokens, total_tokens, cost_usd,
         input_cost_usd, cached_cost_usd, output_cost_usd,
-        caveman_saved_tokens, caveman_saved_usd
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        caveman_saved_tokens, caveman_saved_usd,
+        handoff_saved_tokens, handoff_saved_usd
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const modelSummaryCols = `
       COUNT(DISTINCT m.conversation_id) AS session_count,
@@ -397,7 +415,9 @@ export class CostStore {
       COALESCE(SUM(m.cached_cost_usd), 0) AS cached_cost_usd,
       COALESCE(SUM(m.output_cost_usd), 0) AS output_cost_usd,
       COALESCE(SUM(m.caveman_saved_tokens), 0) AS caveman_saved_tokens,
-      COALESCE(SUM(m.caveman_saved_usd), 0) AS caveman_saved_usd
+      COALESCE(SUM(m.caveman_saved_usd), 0) AS caveman_saved_usd,
+      COALESCE(SUM(m.handoff_saved_tokens), 0) AS handoff_saved_tokens,
+      COALESCE(SUM(m.handoff_saved_usd), 0) AS handoff_saved_usd
     `;
     const sinceFilter = (prefix = '') => `
       (CASE
@@ -778,6 +798,8 @@ export class CostStore {
     ownModelUsage,
     cavemanSavedTokens = 0,
     cavemanSavedUsd = 0,
+    handoffSavedTokens = 0,
+    handoffSavedUsd = 0,
     lastStepAt = null,
   }) {
     if (!conversationId || !ID_RE.test(conversationId)) return false;
@@ -827,6 +849,8 @@ export class CostStore {
 
     const cmSavedTok = Math.max(0, Math.round(Number(cavemanSavedTokens) || 0));
     const cmSavedUsd = Math.max(0, Number(cavemanSavedUsd) || 0);
+    const hoSavedTok = Math.max(0, Math.round(Number(handoffSavedTokens) || 0));
+    const hoSavedUsd = Math.max(0, Number(handoffSavedUsd) || 0);
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -847,6 +871,8 @@ export class CostStore {
         outputCostUsd,
         cmSavedTok,
         cmSavedUsd,
+        hoSavedTok,
+        hoSavedUsd,
         lastStepAt || null,
         now
       );
@@ -869,7 +895,9 @@ export class CostStore {
           Number(m.cachedCostUsd) || 0,
           Number(m.outputCostUsd) || 0,
           Math.max(0, Math.round(Number(m.cavemanSavedTokens) || 0)),
-          Math.max(0, Number(m.cavemanSavedUsd) || 0)
+          Math.max(0, Number(m.cavemanSavedUsd) || 0),
+          Math.max(0, Math.round(Number(m.handoffSavedTokens) || 0)),
+          Math.max(0, Number(m.handoffSavedUsd) || 0)
         );
       }
       this.db.exec('COMMIT');
@@ -985,6 +1013,8 @@ export class CostStore {
       outputCostUsd: Number(row?.output_cost_usd) || 0,
       cavemanSavedTokens: Number(row?.caveman_saved_tokens) || 0,
       cavemanSavedUsd: Number(row?.caveman_saved_usd) || 0,
+      handoffSavedTokens: Number(row?.handoff_saved_tokens) || 0,
+      handoffSavedUsd: Number(row?.handoff_saved_usd) || 0,
       cacheHitRatio,
       dailyAvgCostUsd: periodDays > 0 ? totalCostUsd / periodDays : null,
       byModel,

@@ -454,6 +454,25 @@
     return `${((tokens / limit) * 100).toFixed(1)}%`;
   }
 
+  function trPctAccSuffix(pct) {
+    const n = Math.abs(Math.round(Number(pct) || 0));
+    if (n === 0) return "'ını";
+    if (n % 100 === 0) return "'ünü";
+    const ones = n % 10;
+    if (ones > 0) {
+      if (ones === 2 || ones === 7) return "'sini";
+      if (ones === 6) return "'sını";
+      if (ones === 3 || ones === 4) return "'ünü";
+      if (ones === 9) return "'unu";
+      return "'ini";
+    }
+    const tens = n % 100;
+    if (tens === 20 || tens === 50) return "'sini";
+    if (tens === 10 || tens === 30) return "'unu";
+    if (tens === 70 || tens === 80) return "'ini";
+    return "'ını";
+  }
+
   function fmtUsd(amount) {
     const v = Number(amount) || 0;
     if (v <= 0) return '$0.00';
@@ -502,6 +521,20 @@
     }
 
     let changed = false;
+    const hasActiveToolHeavy = Array.isArray(tips) && tips.some((t) => t.kind === 'tool-heavy');
+    if (!hasActiveToolHeavy && state.guidanceHistory.length > 0) {
+      const filtered = state.guidanceHistory.filter(
+        (h) =>
+          !(
+            h?.kind === 'tool-heavy' &&
+            /^(Tool outputs use |Araç çıktıları bağlamın %)/.test(String(h.title || ''))
+          )
+      );
+      if (filtered.length !== state.guidanceHistory.length) {
+        state.guidanceHistory = filtered;
+        changed = true;
+      }
+    }
     const step = Number(snap.stepCount) || 0;
     for (const tip of tips || []) {
       const kind = tip.kind || tip.title;
@@ -667,7 +700,29 @@
       (cats.mcpTools || 0) +
       (cats.mcpInstructions || 0) +
       (cats.skills || 0);
-    const toolShare = used > 0 ? (cats.toolCalls || 0) / used : 0;
+    const toolOutTokens =
+      typeof cats.toolCallOutputs === 'number'
+        ? cats.toolCallOutputs
+        : Number(cats.toolCalls) || 0;
+    const toolOutShare = used > 0 ? toolOutTokens / used : 0;
+    const heavyCalls = Array.isArray(details.heavyToolCalls) ? details.heavyToolCalls : [];
+    const totalToolCalls = Number(details.totalToolCalls) || heavyCalls.length || 0;
+    const avgToolOut = totalToolCalls > 0 ? toolOutTokens / totalToolCalls : 0;
+    const topToolTokens = Number(heavyCalls[0]?.tokens) || 0;
+    const bulkyToolTokens = heavyCalls.reduce((sum, c) => {
+      const t = Number(c?.tokens) || 0;
+      return t >= 10000 ? sum + t : sum;
+    }, 0);
+    const hasBulkyToolDumps =
+      toolOutTokens >= 40000 &&
+      toolOutShare >= 0.45 &&
+      (topToolTokens >= 15000 || bulkyToolTokens >= 25000);
+    const hasHeavyToolChurn =
+      used >= 50000 &&
+      (toolOutTokens >= 80000 || (limit > 0 && toolOutTokens / limit >= 0.25)) &&
+      toolOutShare >= 0.65 &&
+      (avgToolOut >= 2000 || topToolTokens >= 10000 || totalToolCalls === 0);
+    const isToolHeavy = hasBulkyToolDumps || hasHeavyToolChurn;
     const sinceLastCache = cats.sinceLastCache || 0;
     const agentRepliesTok = Number(cats.agentResponses) || 0;
     const isTr = state.lang === 'tr';
@@ -703,8 +758,11 @@
     const pctPenalty = usedPct > 60 ? (usedPct - 60) * 1.0 : 0;
     const tokPenalty = used > 80000 ? Math.min(38, ((used - 80000) / 10000) * 2.2) : 0;
     score -= Math.max(pctPenalty, tokPenalty);
-    if (toolShare > 0.35 && used > 20000) {
-      score -= (toolShare - 0.35) * 35;
+    if (toolOutTokens >= 30000 && bulkyToolTokens > 0) {
+      score -= Math.min(12, (bulkyToolTokens / 10000) * 2.5);
+    }
+    if (toolOutTokens > 60000 && toolOutShare > 0.60 && (avgToolOut >= 1800 || totalToolCalls === 0)) {
+      score -= Math.min(10, (toolOutShare - 0.60) * 30);
     }
     if (staticOverhead > 20000) {
       score -= Math.min(18, ((staticOverhead - 20000) / 10000) * 4);
@@ -826,16 +884,19 @@
       });
     }
 
-    if (toolShare >= 0.45 && used >= 30000) {
+    if (isToolHeavy) {
+      const usedSharePct = Math.round(toolOutShare * 100);
+      const topNoteEn = topToolTokens >= 10000 ? `, heaviest ${fmtTok(topToolTokens)}` : '';
+      const topNoteTr = topToolTokens >= 10000 ? `, en ağır ${fmtTok(topToolTokens)}` : '';
       tips.push({
         kind: 'tool-heavy',
         tone: 'warn',
         title: isTr
-          ? `Araç çıktıları bağlamın %${Math.round(toolShare * 100)}'ini kaplıyor`
-          : `Tool outputs use ${Math.round(toolShare * 100)}% of context`,
+          ? `Yoğun araç çıktısı: ${fmtTok(toolOutTokens)} (${fmtPct(toolOutTokens, limit)})`
+          : `Heavy tool outputs: ${fmtTok(toolOutTokens)} (${fmtPct(toolOutTokens, limit)})`,
         detail: isTr
-          ? 'Büyük loglar veya tam dosya okumaları geçmişi şişiriyor; belirsiz görevleri /grill-me ile netleştirip alt ajanlara devredin.'
-          : 'Large logs or full-file reads dominate history; lock down scope upfront with /grill-me and delegate broad scans.',
+          ? `Araç çıktıları aktif geçmişin %${usedSharePct}${trPctAccSuffix(usedSharePct)} kaplıyor${topNoteTr}; log/okumaları kırpın, kapsamı /grill-me ile netleştirip geniş taramaları alt ajanlara devredin.`
+          : `Tool outputs make up ${usedSharePct}% of active history${topNoteEn}; trim logs/reads, lock down scope with /grill-me, and delegate broad scans.`,
         targetSec: hasSectionItems('sec-tools', details) ? 'sec-tools' : '',
       });
     }
@@ -893,12 +954,15 @@
     if (tips.length === 0) {
       const freshSession = turns <= 2 && !grillMeUsed;
       const cmSavedTok = Number(snap.caveman?.grossSavedTokens) || 0;
-      const cmNoteTr = cavemanActive
+      const hoSavedTok = snap.handoff?.active ? Number(snap.handoff?.grossSavedTokens) || 0 : 0;
+      const hoSuffixTr = hoSavedTok > 0 ? ` · Handoff (~${fmtTok(hoSavedTok)} tasarruf)` : '';
+      const hoSuffixEn = hoSavedTok > 0 ? ` · Handoff (~${fmtTok(hoSavedTok)} saved)` : '';
+      const cmNoteTr = (cavemanActive
         ? (cmSavedTok > 0 ? `Caveman aktif (~${fmtTok(cmSavedTok)} tasarruf)` : 'Caveman aktif')
-        : 'Caveman hazır';
-      const cmNoteEn = cavemanActive
+        : 'Caveman hazır') + hoSuffixTr;
+      const cmNoteEn = (cavemanActive
         ? (cmSavedTok > 0 ? `Caveman active (~${fmtTok(cmSavedTok)} saved)` : 'Caveman active')
-        : 'Caveman ready';
+        : 'Caveman ready') + hoSuffixEn;
       tips.push({
         kind: 'healthy',
         tone: 'good',
@@ -1466,12 +1530,25 @@
     if (billingFilter === 'all' && snap?.cost?.totalUsd > 0) totalCostUsd = snap.cost.totalUsd;
     const cm = snap?.caveman;
     const cmUsd = computeCavemanUsdSavings(snap);
+    const ho = snap?.handoff;
+    const hoUsd = computeHandoffUsdSavings(snap);
     const totalAllOut = allModels.reduce((acc, m) => acc + (Number(m.outputTokens) || 0), 0);
+    const totalAllPrompt = allModels.reduce(
+      (acc, m) => acc + (Number(m.inputTokens) || 0) + (Number(m.cachedTokens) || 0),
+      0
+    );
     const totalAllTurns = allModels.reduce((acc, m) => acc + (Number(m.turns) || 0), 0);
     const cmShare = billingFilter === 'all'
       ? 1
       : totalAllOut > 0
         ? outputTokens / totalAllOut
+        : totalAllTurns > 0
+          ? turns / totalAllTurns
+          : 0;
+    const hoShare = billingFilter === 'all'
+      ? 1
+      : totalAllPrompt > 0
+        ? (inputTokens + cachedTokens) / totalAllPrompt
         : totalAllTurns > 0
           ? turns / totalAllTurns
           : 0;
@@ -1488,6 +1565,8 @@
       outputCostUsd,
       cavemanSavedTokens: cm?.active ? Math.round((cm.grossSavedTokens || 0) * cmShare) : 0,
       cavemanSavedUsd: cm?.active ? (cmUsd.grossSavedUsd || 0) * cmShare : 0,
+      handoffSavedTokens: ho?.active ? Math.round((ho.grossSavedTokens || 0) * hoShare) : 0,
+      handoffSavedUsd: ho?.active ? (hoUsd.grossSavedUsd || 0) * hoShare : 0,
       byModel: models.map((m) => ({ ...m, sessions: 1 })),
     };
   }
@@ -1633,8 +1712,22 @@
       ? `<span class="hero-sub-alt mono">${esc(fmtAltUnit(active.totalCostUsd))}</span>`
       : `<span class="hero-sub-alt mono">in ${fmtUsd(active.inputCostUsd)} · c ${fmtUsd(active.cachedCostUsd)} · out ${fmtUsd(active.outputCostUsd)}</span>`;
 
-    const cavemanLineHtml = hasUsage && ((active.cavemanSavedUsd || 0) > 0 || (active.cavemanSavedTokens || 0) > 0)
+    const hasCavemanSaved = (active.cavemanSavedUsd || 0) > 0 || (active.cavemanSavedTokens || 0) > 0;
+    const cavemanLineHtml = hasUsage && hasCavemanSaved
       ? `<div class="hero-sub-row hero-sub-caveman mono"><span>Caveman</span><span class="caveman-cost-val">~${fmtTok(active.cavemanSavedTokens || 0)} · ~${esc(fmtCostOrQuota(active.cavemanSavedUsd || 0))}</span></div>`
+      : '';
+    const hasHandoffSaved = (active.handoffSavedUsd || 0) > 0 || (active.handoffSavedTokens || 0) > 0;
+    const showHandoffHero = hasUsage && (hasHandoffSaved || hasCavemanSaved || snap?.handoff?.installed || snap?.handoff?.exported);
+    const handoffIdleText =
+      activeRange === 'session' && snap?.handoff?.exported
+        ? (state.lang === 'tr'
+          ? `devredildi (~${fmtTok(snap.handoff.avoidedCarryPerTurn || 0)}/tur yeni oturumda)`
+          : `exported (~${fmtTok(snap.handoff.avoidedCarryPerTurn || 0)}/turn in next chat)`)
+        : (state.lang === 'tr' ? '0 tok · hazır (/handoff)' : '0 tok · ready (/handoff)');
+    const handoffLineHtml = showHandoffHero
+      ? hasHandoffSaved
+        ? `<div class="hero-sub-row hero-sub-caveman mono"><span>Handoff</span><span class="caveman-cost-val">~${fmtTok(active.handoffSavedTokens || 0)} · ~${esc(fmtCostOrQuota(active.handoffSavedUsd || 0))}</span></div>`
+        : `<div class="hero-sub-row hero-sub-caveman mono"><span>Handoff</span><span class="hero-sub-alt">${esc(handoffIdleText)}</span></div>`
       : '';
 
     const heroHtml = `
@@ -1648,7 +1741,8 @@
           <span class="hero-sub-tok">${fmtTok(active.totalTokens)} (${fmtTok(active.inputTokens)} in · ${fmtTok(active.cachedTokens)} c · ${fmtTok(active.outputTokens)} out)</span>
           ${altOrBreakdown}
         </div>
-        ${cavemanLineHtml}` : `<div class="hero-sub-empty">${esc(isPayg ? t('noPaygPeriod') : t('noQuotaPeriod'))}</div>`}
+        ${cavemanLineHtml}
+        ${handoffLineHtml}` : `<div class="hero-sub-empty">${esc(isPayg ? t('noPaygPeriod') : t('noQuotaPeriod'))}</div>`}
       </div>
     `;
 
@@ -2258,6 +2352,29 @@
       `);
     }
 
+    const ho = snap?.handoff;
+    if (ho && (ho.active || ho.exported || ho.installed)) {
+      const hoUsd = computeHandoffUsdSavings(snap);
+      const isTrHo = state.lang === 'tr';
+      const hoModeLabel = ho.active
+        ? (ho.handoffFile || 'resumed')
+        : ho.exported
+          ? (ho.handoffFile || (isTrHo ? 'devredildi' : 'exported'))
+          : (isTrHo ? 'hazır (/handoff)' : 'ready (/handoff)');
+      const hoRightHtml = ho.active
+        ? `<span class="caveman-cost-val mono">~${fmtTok(ho.grossSavedTokens || 0)} tok · ${esc(fmtUsd(hoUsd.grossSavedUsd))}</span>`
+        : ho.exported
+          ? `<span class="item-tok mono">~${fmtTok(ho.avoidedCarryPerTurn || 0)}/${isTrHo ? 'tur' : 'turn'}</span>`
+          : `<span class="item-tok mono">0 tok</span>`;
+      rows.push(`<div class="group-head">Phase handoff</div>`);
+      rows.push(`
+        <div class="item-row clickable" data-target="sec-handoff" role="button" tabindex="0">
+          <span class="item-main"><span class="item-name" title="${esc(hoModeLabel)}">${esc(hoModeLabel)}</span></span>
+          <span class="item-right">${hoRightHtml}</span>
+        </div>
+      `);
+    }
+
     box.innerHTML = rows.length > 0
       ? rows.join('')
       : '<div class="cost-note">No tool calls or active skills recorded yet.</div>';
@@ -2292,6 +2409,39 @@
     const netSavedUsd = grossSavedUsd - overheadUsd;
 
     return { grossSavedUsd, overheadUsd, netSavedUsd, outRatePer1M };
+  }
+
+  function computeHandoffUsdSavings(snap) {
+    const ho = snap?.handoff;
+    const models = snap?.details?.modelUsage || [];
+    let inRate = 0;
+    let cachedRate = 0;
+
+    for (const m of models) {
+      const r = m.rates || {};
+      if (!inRate && typeof r.input === 'number') inRate = r.input;
+      if (!cachedRate && typeof r.cachedInput === 'number') cachedRate = r.cachedInput;
+    }
+    if (!cachedRate && inRate > 0) cachedRate = inRate * 0.25;
+
+    const grossSavedUsd = ho?.active
+      ? (typeof ho.savedUsd === 'number' && ho.savedUsd > 0
+        ? ho.savedUsd
+        : ((Number(ho.avoidedCarryPerTurn) || 0) / 1_000_000) *
+          ((Number(ho.coldSavedTurns) || 0) * inRate + (Number(ho.warmSavedTurns) || 0) * cachedRate))
+      : 0;
+    const turns = Math.max(1, Number(snap?.plannerTurnCount) || 1);
+    const resTurns = Math.max(1, Number(ho?.resumedTurns) || 1);
+    const skillIdxUsd =
+      ((Number(ho?.skillIndexTokens) || 0) / 1_000_000) * (inRate + cachedRate * Math.max(0, turns - 1));
+    const skillBodyUsd = ((Number(ho?.skillBodyTokens) || 0) / 1_000_000) * inRate;
+    const docUsd = ho?.resumed
+      ? ((Number(ho?.handoffDocTokens) || 0) / 1_000_000) * (inRate + cachedRate * Math.max(0, resTurns - 1))
+      : 0;
+    const overheadUsd = skillIdxUsd + skillBodyUsd + docUsd;
+    const netSavedUsd = grossSavedUsd - overheadUsd;
+
+    return { grossSavedUsd, overheadUsd, netSavedUsd, inRatePer1M: inRate, cachedRatePer1M: cachedRate };
   }
 
   function renderDetails(snap) {
@@ -2398,6 +2548,68 @@
           <div class="item-right"><span class="item-tok num">vs ${fmtTok(cm.estimatedBaselineTokens)} baseline</span></div>
         </div>
         <div class="caveman-note">Estimated from prose tokens outside fenced code blocks at mode target rate${hasRate ? ` ($${usd.outRatePer1M.toFixed(2)}/1M eff. output rate)` : ''}, minus active rule &amp; skill index overhead.</div>
+      `;
+    }
+
+    // 0c. Handoff savings (right below Caveman savings)
+    const ho = snap.handoff;
+    const showHandoff = Boolean(ho && (ho.installed || ho.active || ho.exported));
+    $('sec-handoff').classList.toggle('hidden', !showHandoff);
+    if (showHandoff) {
+      visibleSections++;
+      const usd = computeHandoffUsdSavings(snap);
+      const netSign = (ho.netSavedTokens || 0) >= 0 ? '+' : '-';
+      const netAbs = Math.abs(ho.netSavedTokens || 0);
+      const hasRate = usd.inRatePer1M > 0;
+      const isTrHo = state.lang === 'tr';
+      $('count-handoff').innerHTML = ho.active
+        ? `~${fmtTok(ho.grossSavedTokens)} saved${usd.grossSavedUsd > 0 ? ` · <span class="cost-val">~${esc(fmtUsd(usd.grossSavedUsd))}</span>` : ''}`
+        : ho.exported
+          ? (isTrHo ? `devredildi · ~${fmtTok(ho.avoidedCarryPerTurn)}/tur` : `exported · ~${fmtTok(ho.avoidedCarryPerTurn)}/turn`)
+          : (isTrHo ? 'hazır' : 'ready');
+      const netClass = (ho.netSavedTokens || 0) >= 0 ? 'loaded' : 'warn';
+      const rightTarget = ho.active
+        ? `~${fmtTok(ho.avoidedCarryPerTurn)}/call avoided`
+        : ho.exported
+          ? `~${fmtTok(ho.avoidedCarryPerTurn)}/call next chat`
+          : '80K–120K phase target';
+      const callsDetail = ho.active
+        ? `${ho.resumedTurns} (${ho.coldSavedTurns} cold · ${ho.warmSavedTurns} cached · prior ${fmtTok(ho.parentBaselineTokens)})`
+        : ho.exported
+          ? `exported at ${fmtTok(ho.parentBaselineTokens)} (${esc(ho.handoffFile || 'handoff.md')})`
+          : (isTrHo ? 'henüz /handoff ile devralınmadı' : 'not resumed from /handoff yet');
+      $('body-handoff').innerHTML = `
+        <div class="item-row">
+          <div class="item-main">
+            <span class="item-name">Status</span>
+            <span class="badge ${ho.active ? 'loaded' : ''}">${esc(ho.mode)}</span>
+            ${ho.parentMatched ? '<span class="badge loaded">exact parent</span>' : ''}
+          </div>
+          <div class="item-right">
+            <span class="item-tok num">${esc(rightTarget)}</span>
+          </div>
+        </div>
+        <div class="item-row">
+          <div class="item-main"><span class="item-name">Resumed calls</span></div>
+          <div class="item-right"><span class="item-tok num">${callsDetail}</span></div>
+        </div>
+        <div class="item-row">
+          <div class="item-main"><span class="item-name">Est. input saved (gross)</span></div>
+          <div class="item-right"><span class="item-tok num">~${fmtTok(ho.grossSavedTokens)}${ho.active ? ` (${ho.effectiveReductionPct}%)` : ''}${usd.grossSavedUsd > 0 ? ` · <span class="cost-val">~${esc(fmtUsd(usd.grossSavedUsd))}</span>` : ''}</span></div>
+        </div>
+        <div class="item-row">
+          <div class="item-main"><span class="item-name">Handoff overhead (skill + doc)</span></div>
+          <div class="item-right"><span class="item-tok num">${fmtTok(ho.overheadTokens)} (${fmtTok(ho.skillOverheadTokens)} + ${fmtTok(ho.handoffDocTokens)})${hasRate && usd.overheadUsd > 0 ? ` · ${esc(fmtUsd(usd.overheadUsd))}` : ''}</span></div>
+        </div>
+        <div class="item-row">
+          <div class="item-main">
+            <span class="item-name">Est. net savings</span>
+            <span class="badge ${netClass}">${netSign}${fmtTok(netAbs)}</span>
+            ${hasRate ? `<span class="badge ${usd.netSavedUsd >= 0 ? 'loaded' : 'warn'}">${esc(fmtUsdSigned(usd.netSavedUsd))}</span>` : ''}
+          </div>
+          <div class="item-right"><span class="item-tok num">${ho.active ? `vs ${fmtTok(ho.estimatedBaselineTokens)} unsplit` : 'resumes in 1 turn'}</span></div>
+        </div>
+        <div class="caveman-note">Estimated from parent/pre-handoff context avoided per model call${hasRate ? ` ($${usd.inRatePer1M.toFixed(2)}/1M cold · $${usd.cachedRatePer1M.toFixed(2)}/1M cached)` : ''}, minus /handoff skill &amp; handoff doc tokens.</div>
       `;
     }
 

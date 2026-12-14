@@ -9,10 +9,10 @@ Full feature-parity Terminal UI & CLI companion to the AGY Context GUI sidecar p
 - **Efficiency & Cache KPIs**: Cache hit %, context headroom + estimated turns remaining, `0–100` efficiency score, and estimated USD saved via prompt caching.
 - **Guidance & History**: Real-time warnings/tips when context or overhead grows, with per-conversation disk-persisted history (`h` to toggle).
 - **12-Category Breakdown**: Messages, Agent responses (expandable Replies + Thinking), Tool calls (expandable Outputs + Args), MCP tools, System tools, System prompt, Rules & memory, Skills, MCP instructions, Custom agents, System messages, Checkpoint buffer, plus deferred chips.
-- **All 10 Drill-Down Sections** (`1`–`9`, `0`, `a` for all):
+- **All 11 Drill-Down Sections** (`1`–`9`, `0`, `f`, `a` for all):
   1. Agent & model usage (including swarm, teamwork & nested subagents)
   2. Total cost (`This conv` / `30 days` / `All time`, Quota vs PAYG, per-account & quota efficiency SQLite store)
-  3. Caveman savings
+  3. Caveman savings (`f` for Handoff savings right below)
   4. Tool calls
   5. MCP tools
   6. Rules & memory

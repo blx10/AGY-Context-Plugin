@@ -72,6 +72,25 @@ export function fmtPct(tokens, limit) {
   return `${((tokens / limit) * 100).toFixed(1)}%`;
 }
 
+export function trPctAccSuffix(pct) {
+  const n = Math.abs(Math.round(Number(pct) || 0));
+  if (n === 0) return "'ını";
+  if (n % 100 === 0) return "'ünü";
+  const ones = n % 10;
+  if (ones > 0) {
+    if (ones === 2 || ones === 7) return "'sini";
+    if (ones === 6) return "'sını";
+    if (ones === 3 || ones === 4) return "'ünü";
+    if (ones === 9) return "'unu";
+    return "'ini";
+  }
+  const tens = n % 100;
+  if (tens === 20 || tens === 50) return "'sini";
+  if (tens === 10 || tens === 30) return "'unu";
+  if (tens === 70 || tens === 80) return "'ini";
+  return "'ını";
+}
+
 export function fmtUsd(amount) {
   const v = Number(amount) || 0;
   if (v <= 0) return '$0.00';
@@ -609,6 +628,39 @@ export function computeCavemanUsdSavings(snap) {
   return { grossSavedUsd, overheadUsd, netSavedUsd, outRatePer1M };
 }
 
+export function computeHandoffUsdSavings(snap) {
+  const ho = snap?.handoff;
+  const models = snap?.details?.modelUsage || [];
+  let inRate = 0;
+  let cachedRate = 0;
+
+  for (const m of models) {
+    const r = m.rates || {};
+    if (!inRate && typeof r.input === 'number') inRate = r.input;
+    if (!cachedRate && typeof r.cachedInput === 'number') cachedRate = r.cachedInput;
+  }
+  if (!cachedRate && inRate > 0) cachedRate = inRate * 0.25;
+
+  const grossSavedUsd = ho?.active
+    ? typeof ho.savedUsd === 'number' && ho.savedUsd > 0
+      ? ho.savedUsd
+      : ((Number(ho.avoidedCarryPerTurn) || 0) / 1_000_000) *
+        ((Number(ho.coldSavedTurns) || 0) * inRate + (Number(ho.warmSavedTurns) || 0) * cachedRate)
+    : 0;
+  const turns = Math.max(1, Number(snap?.plannerTurnCount) || 1);
+  const resTurns = Math.max(1, Number(ho?.resumedTurns) || 1);
+  const skillIdxUsd =
+    ((Number(ho?.skillIndexTokens) || 0) / 1_000_000) * (inRate + cachedRate * Math.max(0, turns - 1));
+  const skillBodyUsd = ((Number(ho?.skillBodyTokens) || 0) / 1_000_000) * inRate;
+  const docUsd = ho?.resumed
+    ? ((Number(ho?.handoffDocTokens) || 0) / 1_000_000) * (inRate + cachedRate * Math.max(0, resTurns - 1))
+    : 0;
+  const overheadUsd = skillIdxUsd + skillBodyUsd + docUsd;
+  const netSavedUsd = grossSavedUsd - overheadUsd;
+
+  return { grossSavedUsd, overheadUsd, netSavedUsd, inRatePer1M: inRate, cachedRatePer1M: cachedRate };
+}
+
 export function buildSessionCostSummary(snap, billingFilter = 'all') {
   const allModels = snap?.details?.modelUsage || [];
   const models = billingFilter === 'quota' || billingFilter === 'payg'
@@ -637,12 +689,25 @@ export function buildSessionCostSummary(snap, billingFilter = 'all') {
   if (billingFilter === 'all' && snap?.cost?.totalUsd > 0) totalCostUsd = snap.cost.totalUsd;
   const cm = snap?.caveman;
   const cmUsd = computeCavemanUsdSavings(snap);
+  const ho = snap?.handoff;
+  const hoUsd = computeHandoffUsdSavings(snap);
   const totalAllOut = allModels.reduce((acc, m) => acc + (Number(m.outputTokens) || 0), 0);
+  const totalAllPrompt = allModels.reduce(
+    (acc, m) => acc + (Number(m.inputTokens) || 0) + (Number(m.cachedTokens) || 0),
+    0
+  );
   const totalAllTurns = allModels.reduce((acc, m) => acc + (Number(m.turns) || 0), 0);
   const cmShare = billingFilter === 'all'
     ? 1
     : totalAllOut > 0
       ? outputTokens / totalAllOut
+      : totalAllTurns > 0
+        ? turns / totalAllTurns
+        : 0;
+  const hoShare = billingFilter === 'all'
+    ? 1
+    : totalAllPrompt > 0
+      ? (inputTokens + cachedTokens) / totalAllPrompt
       : totalAllTurns > 0
         ? turns / totalAllTurns
         : 0;
@@ -659,6 +724,8 @@ export function buildSessionCostSummary(snap, billingFilter = 'all') {
     outputCostUsd,
     cavemanSavedTokens: cm?.active ? Math.round((cm.grossSavedTokens || 0) * cmShare) : 0,
     cavemanSavedUsd: cm?.active ? (cmUsd.grossSavedUsd || 0) * cmShare : 0,
+    handoffSavedTokens: ho?.active ? Math.round((ho.grossSavedTokens || 0) * hoShare) : 0,
+    handoffSavedUsd: ho?.active ? (hoUsd.grossSavedUsd || 0) * hoShare : 0,
     byModel: models.map((m) => ({ ...m, sessions: 1 })),
   };
 }
@@ -689,7 +756,29 @@ export function computeEfficiencyAndGuidance(snap) {
     (cats.mcpTools || 0) +
     (cats.mcpInstructions || 0) +
     (cats.skills || 0);
-  const toolShare = used > 0 ? (cats.toolCalls || 0) / used : 0;
+  const toolOutTokens =
+    typeof cats.toolCallOutputs === 'number'
+      ? cats.toolCallOutputs
+      : Number(cats.toolCalls) || 0;
+  const toolOutShare = used > 0 ? toolOutTokens / used : 0;
+  const heavyCalls = Array.isArray(details.heavyToolCalls) ? details.heavyToolCalls : [];
+  const totalToolCalls = Number(details.totalToolCalls) || heavyCalls.length || 0;
+  const avgToolOut = totalToolCalls > 0 ? toolOutTokens / totalToolCalls : 0;
+  const topToolTokens = Number(heavyCalls[0]?.tokens) || 0;
+  const bulkyToolTokens = heavyCalls.reduce((sum, c) => {
+    const t = Number(c?.tokens) || 0;
+    return t >= 10000 ? sum + t : sum;
+  }, 0);
+  const hasBulkyToolDumps =
+    toolOutTokens >= 40000 &&
+    toolOutShare >= 0.45 &&
+    (topToolTokens >= 15000 || bulkyToolTokens >= 25000);
+  const hasHeavyToolChurn =
+    used >= 50000 &&
+    (toolOutTokens >= 80000 || (limit > 0 && toolOutTokens / limit >= 0.25)) &&
+    toolOutShare >= 0.65 &&
+    (avgToolOut >= 2000 || topToolTokens >= 10000 || totalToolCalls === 0);
+  const isToolHeavy = hasBulkyToolDumps || hasHeavyToolChurn;
   const sinceLastCache = cats.sinceLastCache || 0;
   const agentRepliesTok = Number(cats.agentResponses) || 0;
   const skillsArr = Array.isArray(details.skills) ? details.skills : [];
@@ -706,7 +795,10 @@ export function computeEfficiencyAndGuidance(snap) {
   const pctPenalty = usedPct > 60 ? (usedPct - 60) * 1.0 : 0;
   const tokPenalty = used > 80000 ? Math.min(38, ((used - 80000) / 10000) * 2.2) : 0;
   score -= Math.max(pctPenalty, tokPenalty);
-  if (toolShare > 0.35 && used > 20000) score -= (toolShare - 0.35) * 35;
+  if (toolOutTokens >= 30000 && bulkyToolTokens > 0) score -= Math.min(12, (bulkyToolTokens / 10000) * 2.5);
+  if (toolOutTokens > 60000 && toolOutShare > 0.60 && (avgToolOut >= 1800 || totalToolCalls === 0)) {
+    score -= Math.min(10, (toolOutShare - 0.60) * 30);
+  }
   if (staticOverhead > 20000) score -= Math.min(18, ((staticOverhead - 20000) / 10000) * 4);
   score = Math.max(5, Math.min(100, Math.round(score)));
 
@@ -809,14 +901,17 @@ export function computeEfficiencyAndGuidance(snap) {
     });
   }
 
-  if (toolShare >= 0.45 && used >= 30000) {
+  if (isToolHeavy) {
+    const usedSharePct = Math.round(toolOutShare * 100);
+    const topNoteEn = topToolTokens >= 10000 ? `, heaviest ${fmtTok(topToolTokens)}` : '';
+    const topNoteTr = topToolTokens >= 10000 ? `, en ağır ${fmtTok(topToolTokens)}` : '';
     tips.push({
       kind: 'tool-heavy',
       tone: 'warn',
-      title: `Tool outputs use ${Math.round(toolShare * 100)}% of context`,
-      titleTr: `Araç çıktıları bağlamın %${Math.round(toolShare * 100)}'ini kaplıyor`,
-      detail: 'Large logs or full-file reads dominate history; lock down scope upfront with /grill-me and delegate broad scans.',
-      detailTr: 'Büyük loglar veya tam dosya okumaları geçmişi şişiriyor; belirsiz görevleri /grill-me ile netleştirip alt ajanlara devredin.',
+      title: `Heavy tool outputs: ${fmtTok(toolOutTokens)} (${fmtPct(toolOutTokens, limit)})`,
+      titleTr: `Yoğun araç çıktısı: ${fmtTok(toolOutTokens)} (${fmtPct(toolOutTokens, limit)})`,
+      detail: `Tool outputs make up ${usedSharePct}% of active history${topNoteEn}; trim logs/reads, lock down scope with /grill-me, and delegate broad scans.`,
+      detailTr: `Araç çıktıları aktif geçmişin %${usedSharePct}${trPctAccSuffix(usedSharePct)} kaplıyor${topNoteTr}; log/okumaları kırpın, kapsamı /grill-me ile netleştirip geniş taramaları alt ajanlara devredin.`,
     });
   }
 
@@ -860,12 +955,15 @@ export function computeEfficiencyAndGuidance(snap) {
   if (tips.length === 0) {
     const freshSession = turns <= 2 && !grillMeUsed;
     const cmSavedTok = Number(snap.caveman?.grossSavedTokens) || 0;
-    const cmNoteTr = cavemanActive
+    const hoSavedTok = snap.handoff?.active ? Number(snap.handoff?.grossSavedTokens) || 0 : 0;
+    const hoSuffixTr = hoSavedTok > 0 ? ` · Handoff (~${fmtTok(hoSavedTok)} tasarruf)` : '';
+    const hoSuffixEn = hoSavedTok > 0 ? ` · Handoff (~${fmtTok(hoSavedTok)} saved)` : '';
+    const cmNoteTr = (cavemanActive
       ? (cmSavedTok > 0 ? `Caveman aktif (~${fmtTok(cmSavedTok)} tasarruf)` : 'Caveman aktif')
-      : 'Caveman hazır';
-    const cmNoteEn = cavemanActive
+      : 'Caveman hazır') + hoSuffixTr;
+    const cmNoteEn = (cavemanActive
       ? (cmSavedTok > 0 ? `Caveman active (~${fmtTok(cmSavedTok)} saved)` : 'Caveman active')
-      : 'Caveman ready';
+      : 'Caveman ready') + hoSuffixEn;
     tips.push({
       kind: 'healthy',
       tone: 'good',
@@ -987,6 +1085,21 @@ export function recordGuidanceHistory(snap, tips) {
         });
         changed = true;
       }
+    }
+  }
+
+  const hasActiveToolHeavy = Array.isArray(tips) && tips.some((t) => t.kind === 'tool-heavy');
+  if (!hasActiveToolHeavy && list.length > 0) {
+    const filtered = list.filter(
+      (h) =>
+        !(
+          h?.kind === 'tool-heavy' &&
+          /^(Tool outputs use |Araç çıktıları bağlamın %)/.test(String(h.titleTr || h.title || ''))
+        )
+    );
+    if (filtered.length !== list.length) {
+      list = filtered;
+      changed = true;
     }
   }
 
@@ -1114,6 +1227,8 @@ export async function loadContextSnapshot({
         ownModelUsage: snap.details.ownModelUsage || [],
         cavemanSavedTokens: snap.caveman?.grossSavedTokens || 0,
         cavemanSavedUsd: snap.caveman?.savedUsd || 0,
+        handoffSavedTokens: snap.handoff?.grossSavedTokens || 0,
+        handoffSavedUsd: snap.handoff?.savedUsd || 0,
         lastStepAt: snap.lastStepAt,
       });
     } catch {}
@@ -1148,6 +1263,7 @@ export async function loadContextSnapshot({
   const sessionQuotaCostSummary = buildSessionCostSummary(snap, 'quota');
   const sessionPaygCostSummary = buildSessionCostSummary(snap, 'payg');
   const cavemanUsd = computeCavemanUsdSavings(snap);
+  const handoffUsd = computeHandoffUsdSavings(snap);
 
   return {
     ...snap,
@@ -1166,5 +1282,6 @@ export async function loadContextSnapshot({
     sessionQuotaCostSummary,
     sessionPaygCostSummary,
     cavemanUsd,
+    handoffUsd,
   };
 }
