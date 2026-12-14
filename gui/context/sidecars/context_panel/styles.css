@@ -723,6 +723,7 @@ button { cursor: pointer; }
 }
 .guidance-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   padding: 0 10px 8px;

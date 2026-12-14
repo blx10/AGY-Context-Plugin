@@ -669,10 +669,31 @@
       (cats.skills || 0);
     const toolShare = used > 0 ? (cats.toolCalls || 0) / used : 0;
     const sinceLastCache = cats.sinceLastCache || 0;
+    const agentRepliesTok = Number(cats.agentResponses) || 0;
     const isTr = state.lang === 'tr';
-    const hasHandoffSkill = Array.isArray(details.skills) && details.skills.some((s) => s.name === 'handoff');
+    const skillsArr = Array.isArray(details.skills) ? details.skills : [];
+    const hasHandoffSkill = skillsArr.some((s) => s.name === 'handoff');
+    const hasCavemanSkill =
+      Boolean(snap.caveman?.installed) ||
+      skillsArr.some((s) => s.name === 'caveman' || s.scope === 'Plugin:caveman');
+    const cavemanActive = Boolean(snap.caveman?.active);
+    const hasGrillMeSkill = skillsArr.some((s) => s.name === 'grill-me' || s.name === 'grilling');
+    const grillMeUsed = skillsArr.some((s) => (s.name === 'grill-me' || s.name === 'grilling') && s.loaded);
+
     const HANDOFF_INSTALL_CMD =
       'curl --create-dirs -fsSL https://raw.githubusercontent.com/blx10/agy-handoff/main/skills/handoff/SKILL.md -o ~/.gemini/config/skills/handoff/SKILL.md';
+    const CAVEMAN_INSTALL_CMD = 'agy plugin install https://github.com/JuliusBrussee/caveman';
+    const GRILLME_INSTALL_CMD = 'npx skills add mattpocock/skills --skill grill-me --skill grilling -g';
+
+    const handoffAction = hasHandoffSkill
+      ? { cmd: '/handoff', label: isTr ? '/handoff kopyala' : 'Copy /handoff' }
+      : { cmd: HANDOFF_INSTALL_CMD, label: isTr ? '/handoff kur' : 'Install /handoff' };
+    const cavemanAction = hasCavemanSkill
+      ? { cmd: '/caveman', label: isTr ? '/caveman kopyala' : 'Copy /caveman' }
+      : { cmd: CAVEMAN_INSTALL_CMD, label: isTr ? 'Caveman kur' : 'Install Caveman' };
+    const grillMeAction = hasGrillMeSkill
+      ? { cmd: '/grill-me', label: isTr ? '/grill-me kopyala' : 'Copy /grill-me' }
+      : { cmd: GRILLME_INSTALL_CMD, label: isTr ? 'grill-me kur' : 'Install grill-me' };
 
     // 0-100 efficiency score blending cache reuse, context token/pct pressure, tool footprint, and static overhead
     let score = 100;
@@ -696,11 +717,15 @@
       : (score >= 80 ? 'Optimal' : score >= 60 ? 'Good' : score >= 40 ? 'Watch' : 'High burn');
 
     const tips = [];
-    let suggestedHandoffInstall = false;
+    let suggestedSkillInstall = false;
+    let suggestedCaveman = false;
 
     if (used >= 200000 || usedPct >= 80) {
       const capTag = used >= 200000 ? '200K+' : `${usedPct}%`;
-      if (!hasHandoffSkill) suggestedHandoffInstall = true;
+      if (!hasHandoffSkill) suggestedSkillInstall = true;
+      const actions = [handoffAction];
+      if (!cavemanActive) actions.push(cavemanAction);
+      actions.push(grillMeAction);
       tips.push({
         kind: 'context-bad',
         tone: 'bad',
@@ -709,19 +734,18 @@
           : `High quota burn & context rot (${capTag})`,
         detail: hasHandoffSkill
           ? (isTr
-            ? `Bağlam ${fmtTok(used)} (%${usedPct}) oldu. 200K+ üzerinde çok adımlı her tur 4–5× kota yakar ve kural uyumunu düşürür (%70'i beklemeyin). Hemen /handoff ile taze oturuma geçin.`
-            : `Context is ${fmtTok(used)} (${usedPct}%). Above 200K, multi-step turns burn 4–5× quota and degrade rule adherence (don't wait for 70%). Run /handoff now.`)
+            ? `Bağlam ${fmtTok(used)} (%${usedPct}) oldu; her çok adımlı tur 4–5× kota yakar (%70'i beklemeyin). Hemen /handoff ile taze oturuma geçin${!cavemanActive ? ', çıktıyı ~%65 kısmak için /caveman açın' : ''} ve yeni fazda belirsizlik varsa /grill-me ile başlayın.`
+            : `Context is ${fmtTok(used)} (${usedPct}%); multi-step turns burn 4–5× quota (don't wait for 70%). Run /handoff now${!cavemanActive ? ', enable /caveman (~65% leaner replies),' : ''} and start ambiguous next phases with /grill-me.`)
           : (isTr
-            ? `Bağlam ${fmtTok(used)} (%${usedPct}) oldu; her tur 4–5× kota yakar (%70'i beklemeyin). Kayıpsız devir için /handoff becerisini kurun (github.com/blx10/agy-handoff) veya /compact çalıştırın.`
-            : `Context is ${fmtTok(used)} (${usedPct}%); turns burn 4–5× quota (don't wait for 70%). Install /handoff (github.com/blx10/agy-handoff) for 1-turn resume, or run /compact.`),
-        copyCmd: hasHandoffSkill ? '/handoff' : HANDOFF_INSTALL_CMD,
-        copyLabel: hasHandoffSkill
-          ? (isTr ? '/handoff kopyala' : 'Copy /handoff')
-          : (isTr ? '/handoff kurulum komutunu kopyala' : 'Copy /handoff install cmd'),
+            ? `Bağlam ${fmtTok(used)} (%${usedPct}) oldu; her tur 4–5× kota yakar (%70'i beklemeyin). Kayıpsız devir için /handoff (blx10/agy-handoff) kurun, yeni oturumda /grill-me ve /caveman kullanın.`
+            : `Context is ${fmtTok(used)} (${usedPct}%); turns burn 4–5× quota (don't wait for 70%). Install /handoff (blx10/agy-handoff) for 1-turn resume, and pair new sessions with /grill-me + /caveman.`),
+        actions: actions.slice(0, 3),
       });
     } else if (used >= 120000 || usedPct >= 60) {
       const bandTag = used >= 120000 ? '120K–200K' : `${usedPct}%`;
-      if (!hasHandoffSkill) suggestedHandoffInstall = true;
+      if (!hasHandoffSkill) suggestedSkillInstall = true;
+      const actions = [handoffAction];
+      if (!cavemanActive) actions.push(cavemanAction);
       tips.push({
         kind: 'handoff-heavy',
         tone: 'warn',
@@ -730,18 +754,16 @@
           : `Context ${bandTag} · Finish active step, then /handoff`,
         detail: hasHandoffSkill
           ? (isTr
-            ? `Bağlam ${fmtTok(used)} (%${usedPct}). Hata ayıklamanın ortasındaysanız bölmeyin; adımı 200K'yı aşmadan tamamlayıp /handoff yapın. Adım bittiyse şimdi /handoff çalıştırın.`
-            : `Context at ${fmtTok(used)} (${usedPct}%). Don't split mid-debug—finish the active step before 200K, then run /handoff. If the slice is done, run /handoff now.`)
+            ? `Bağlam ${fmtTok(used)} (%${usedPct}). Hata ayıklamanın ortasındaysanız bölmeyin; adımı 200K öncesi bitirip /handoff yapın.${!cavemanActive ? ' 200K öncesi şişmeyi yavaşlatmak için /caveman açın.' : ' Yeni faz tasarımına /grill-me ile başlayın.'}`
+            : `Context at ${fmtTok(used)} (${usedPct}%). Don't split mid-debug—finish before 200K, then run /handoff.${!cavemanActive ? ' Turn on /caveman now to slow growth before 200K.' : ' Open new design phases with /grill-me.'}`)
           : (isTr
-            ? `Bağlam ${fmtTok(used)} (%${usedPct}). Aktif adımı 200K'dan önce bitirip yeni oturuma geçin; tek komutla devir için /handoff becerisini kurun (github.com/blx10/agy-handoff).`
-            : `Context at ${fmtTok(used)} (${usedPct}%). Finish the active step before 200K and switch sessions; install /handoff (github.com/blx10/agy-handoff) for 1-turn resume.`),
-        copyCmd: hasHandoffSkill ? '/handoff' : HANDOFF_INSTALL_CMD,
-        copyLabel: hasHandoffSkill
-          ? (isTr ? '/handoff kopyala' : 'Copy /handoff')
-          : (isTr ? '/handoff kurulum komutunu kopyala' : 'Copy /handoff install cmd'),
+            ? `Bağlam ${fmtTok(used)} (%${usedPct}). Aktif adımı 200K öncesi bitirip yeni oturuma geçin; /handoff (blx10/agy-handoff)${!hasCavemanSkill ? ' ve Caveman' : ''} kurmanız önerilir.`
+            : `Context at ${fmtTok(used)} (${usedPct}%). Finish before 200K and switch sessions; install /handoff (blx10/agy-handoff)${!hasCavemanSkill ? ' and Caveman' : ''} to save quota.`),
+        actions,
       });
     } else if (used >= 80000) {
-      if (!hasHandoffSkill) suggestedHandoffInstall = true;
+      if (!hasHandoffSkill) suggestedSkillInstall = true;
+      const actions = [handoffAction, !cavemanActive ? cavemanAction : grillMeAction];
       tips.push({
         kind: 'handoff-sweet',
         tone: 'warn',
@@ -750,15 +772,32 @@
           : 'Context 80K–120K (sweet spot) · Phase-end /handoff',
         detail: hasHandoffSkill
           ? (isTr
-            ? `Bağlam ${fmtTok(used)} (%${usedPct}). 512K+ modellerde %70'i (~358K) beklemek kotayı katlar. Mantıksal adım bittiyse /handoff yapın; işin ortasındaysanız 150K–200K'ya dek bitirin.`
-            : `Context at ${fmtTok(used)} (${usedPct}%). Waiting for 70% (~358K on 512K) multiplies quota burn. Run /handoff if a phase is done, or finish mid-task work up to 150K–200K.`)
+            ? `Bağlam ${fmtTok(used)} (%${usedPct}). 512K+ modellerde %70'i (~358K) beklemek kotayı katlar. Adım bittiyse /handoff yapın (yeni fazda belirsiz kararları /grill-me ile netleştirin${!cavemanActive ? ', /caveman açın' : ''}); iş sürüyorsa 150K–200K'ya dek tamamlayın.`
+            : `Context at ${fmtTok(used)} (${usedPct}%). Waiting for 70% (~358K on 512K) multiplies quota burn. Run /handoff if a slice is done (kick off ambiguous next phases with /grill-me${!cavemanActive ? ' and /caveman' : ''}), or finish up to 150K–200K.`)
           : (isTr
-            ? `Bağlam ${fmtTok(used)} (%${usedPct}). 512K+ modellerde %70'i beklemek kotayı katlar. Faz sonunda kayıpsız yeni oturuma geçmek için /handoff kurun: github.com/blx10/agy-handoff`
-            : `Context at ${fmtTok(used)} (${usedPct}%). Waiting for 70% on 512K+ multiplies quota burn. Install /handoff (github.com/blx10/agy-handoff) for lossless phase handoffs.`),
-        copyCmd: hasHandoffSkill ? '/handoff' : HANDOFF_INSTALL_CMD,
-        copyLabel: hasHandoffSkill
-          ? (isTr ? '/handoff kopyala' : 'Copy /handoff')
-          : (isTr ? '/handoff kurulum komutunu kopyala' : 'Copy /handoff install cmd'),
+            ? `Bağlam ${fmtTok(used)} (%${usedPct}). %70'i beklemek kotayı katlar; faz sonunda tek turda devir için /handoff kurun (blx10/agy-handoff) ve yeni fazlara /grill-me ile başlayın.`
+            : `Context at ${fmtTok(used)} (${usedPct}%). Waiting for 70% multiplies quota burn; install /handoff (blx10/agy-handoff) for phase handoffs and pair new phases with /grill-me.`),
+        actions,
+      });
+    }
+
+    if (!cavemanActive && (agentRepliesTok >= 12000 || (turns >= 2 && used >= 35000))) {
+      suggestedCaveman = true;
+      if (!hasCavemanSkill) suggestedSkillInstall = true;
+      tips.push({
+        kind: hasCavemanSkill ? 'caveman-off' : 'caveman-install',
+        tone: 'warn',
+        title: hasCavemanSkill
+          ? (isTr ? 'Caveman kapalı · Yanıt kotasını ~%65 koruyun' : 'Caveman inactive · Cut reply tokens ~65%')
+          : (isTr ? 'Önerilen eklenti · Caveman ile çıktıyı ~%65 kısın' : 'Recommended plugin · Cut reply tokens ~65% with Caveman'),
+        detail: hasCavemanSkill
+          ? (isTr
+            ? `Ajan yanıtları ${fmtTok(agentRepliesTok)} token tutuyor. Teknik detayı koruyup dolgu cümlelerini kesmek ve bağlam şişmesini yavaşlatmak için /caveman açın.`
+            : `Agent responses use ${fmtTok(agentRepliesTok)}. Run /caveman to strip prose fluff while keeping all technical substance.`)
+          : (isTr
+            ? `Ajan yanıtları ${fmtTok(agentRepliesTok)} token tutuyor. Yanıt maliyetini ve geçmiş şişmesini ~%65 düşürmek için kurun: github.com/JuliusBrussee/caveman`
+            : `Agent responses use ${fmtTok(agentRepliesTok)}. Install JuliusBrussee/caveman to cut output tokens and slow context growth ~65%.`),
+        actions: [cavemanAction],
       });
     }
 
@@ -781,8 +820,8 @@
           ? `Yüksek önbelleksiz sıçrama (son tur +${fmtTok(sinceLastCache)})`
           : `Heavy uncached spike (+${fmtTok(sinceLastCache)} last turn)`,
         detail: isTr
-          ? 'Önbellek verimini korumak için dosya okumalarını ve komut çıktılarını hedefli tutun.'
-          : 'Keep file reads and command outputs targeted to preserve prompt cache reuse.',
+          ? 'Dosya okumalarını ve çıktıları hedefli tutun; belirsiz işlerde boşa keşfi önlemek için başta /grill-me kullanın.'
+          : 'Keep reads and command outputs targeted; clarify ambiguous specs upfront with /grill-me to avoid exploratory churn.',
         targetSec: hasSectionItems('sec-tools', details) ? 'sec-tools' : '',
       });
     }
@@ -795,8 +834,8 @@
           ? `Araç çıktıları bağlamın %${Math.round(toolShare * 100)}'ini kaplıyor`
           : `Tool outputs use ${Math.round(toolShare * 100)}% of context`,
         detail: isTr
-          ? 'Büyük komut logları veya tam dosya okumaları geçmişi şişiriyor; aşağıdaki en ağır çağrıları inceleyin.'
-          : 'Large command logs or full-file reads dominate history; inspect heaviest calls below.',
+          ? 'Büyük loglar veya tam dosya okumaları geçmişi şişiriyor; belirsiz görevleri /grill-me ile netleştirip alt ajanlara devredin.'
+          : 'Large logs or full-file reads dominate history; lock down scope upfront with /grill-me and delegate broad scans.',
         targetSec: hasSectionItems('sec-tools', details) ? 'sec-tools' : '',
       });
     }
@@ -819,20 +858,47 @@
       });
     }
 
-    if (!hasHandoffSkill && !suggestedHandoffInstall && tips.length < 2) {
+    const missingRecs = [];
+    if (!hasHandoffSkill) missingRecs.push({ name: '/handoff', action: handoffAction });
+    if (!hasCavemanSkill) missingRecs.push({ name: '/caveman', action: cavemanAction });
+    if (!hasGrillMeSkill) missingRecs.push({ name: '/grill-me', action: grillMeAction });
+
+    if (missingRecs.length > 0 && !suggestedSkillInstall && tips.length < 2) {
+      const namesList = missingRecs.map((r) => r.name).join(', ');
       tips.push({
-        kind: 'handoff-recommend',
+        kind: 'skills-recommend',
         tone: used >= 50000 ? 'warn' : 'good',
-        title: isTr ? 'Önerilen beceri · /handoff kurulu değil' : 'Recommended skill · /handoff not installed',
+        title: isTr
+          ? `Önerilen kota becerileri eksik: ${namesList}`
+          : `Recommended quota skills missing: ${namesList}`,
         detail: isTr
-          ? '512K+ pencerede %70\'i beklemek yerine ~80K–120K faz sonlarında tek turda taze oturuma geçmek için kurun (github.com/blx10/agy-handoff).'
-          : 'Install blx10/agy-handoff to resume in fresh sessions at ~80K–120K phase boundaries instead of waiting for 70%.',
-        copyCmd: HANDOFF_INSTALL_CMD,
-        copyLabel: isTr ? '/handoff kurulum komutunu kopyala' : 'Copy /handoff install cmd',
+          ? 'Planı başta netleştirmek için /grill-me (mattpocock/skills), çıktıyı ~%65 kısmak için /caveman (JuliusBrussee/caveman) ve 80K–120K faz devri için /handoff (blx10/agy-handoff) kurun.'
+          : 'Install /grill-me (upfront design clarity), /caveman (~65% leaner replies), and /handoff (80K–120K 1-turn phase resume) to protect weekly quota.',
+        actions: missingRecs.map((r) => r.action),
+      });
+    } else if (!cavemanActive && hasCavemanSkill && !suggestedCaveman && tips.length < 2) {
+      tips.push({
+        kind: 'caveman-tip',
+        tone: 'good',
+        title: isTr
+          ? 'Kota koruma üçlüsü · /grill-me + /caveman + /handoff'
+          : 'Quota-saver trio · /grill-me + /caveman + /handoff',
+        detail: isTr
+          ? 'Karmaşık işlere yanlış varsayımla kota yakmamak için /grill-me ile başlayın, yanıtları ~%65 kısmak için /caveman açın ve ~80K–120K faz sonunda /handoff yapın.'
+          : 'Start complex tasks with /grill-me to prevent rework, turn on /caveman (~65% leaner replies), and run /handoff around ~80K–120K.',
+        actions: [grillMeAction, cavemanAction],
       });
     }
 
     if (tips.length === 0) {
+      const freshSession = turns <= 2 && !grillMeUsed;
+      const cmSavedTok = Number(snap.caveman?.grossSavedTokens) || 0;
+      const cmNoteTr = cavemanActive
+        ? (cmSavedTok > 0 ? `Caveman aktif (~${fmtTok(cmSavedTok)} tasarruf)` : 'Caveman aktif')
+        : 'Caveman hazır';
+      const cmNoteEn = cavemanActive
+        ? (cmSavedTok > 0 ? `Caveman active (~${fmtTok(cmSavedTok)} saved)` : 'Caveman active')
+        : 'Caveman ready';
       tips.push({
         kind: 'healthy',
         tone: 'good',
@@ -843,13 +909,18 @@
           : (turns <= 1
             ? `Fresh session · ${fmtTok(snap.freeTokens)} headroom`
             : `Efficient quota usage · ${effHit}% cache hit`),
-        detail: cacheSavedUsd > 0.001
+        detail: freshSession
           ? (isTr
-            ? `Önbellek bu oturumda ~${fmtUsd(cacheSavedUsd)} korudu; %70'i beklemek yerine ~80K–120K faz sonlarında /handoff ile taze oturuma geçin.`
-            : `Caching saved ~${fmtUsd(cacheSavedUsd)} this session; run /handoff at a phase boundary around ~80K–120K instead of waiting for 70%.`)
-          : (isTr
-            ? 'Önek önbelleği sıcak ve bağlam baskısı düşük; ~80K–120K faz sonuna kadar bu sohbette güvenle devam edin.'
-            : 'Prefix cache is warm and context pressure is low; continue here until a phase boundary around ~80K–120K.'),
+            ? `${cmNoteTr}. Karmaşık görevlerde boşa kod/kota yakmamak için önce /grill-me ile tasarımı netleştirin; ~80K–120K faz sonunda /handoff ile devredin.`
+            : `${cmNoteEn}. Start complex tasks with /grill-me to lock down design decisions upfront, and run /handoff around ~80K–120K instead of waiting for 70%.`)
+          : (cacheSavedUsd > 0.001
+            ? (isTr
+              ? `Önbellek ~${fmtUsd(cacheSavedUsd)} korudu · ${cmNoteTr}. Yeni mimari kararlarda /grill-me kullanın; %70'i beklemek yerine ~80K–120K faz sonunda /handoff yapın.`
+              : `Cache saved ~${fmtUsd(cacheSavedUsd)} · ${cmNoteEn}. Use /grill-me for new design branches and run /handoff around ~80K–120K instead of waiting for 70%.`)
+            : (isTr
+              ? `${cmNoteTr} ve bağlam baskısı düşük; yeni kararlarda /grill-me kullanın, ~80K–120K faz sonuna kadar güvenle devam edip /handoff yapın.`
+              : `${cmNoteEn} and context pressure is low; use /grill-me for new decisions and run /handoff at a ~80K–120K phase boundary.`)),
+        actions: freshSession ? [grillMeAction] : [grillMeAction, handoffAction],
       });
     }
 
@@ -864,7 +935,8 @@
       tips: tips.slice(0, 2),
       staticOverhead,
       hasHandoffSkill,
-      handoffInstallCmd: HANDOFF_INSTALL_CMD,
+      hasCavemanSkill,
+      hasGrillMeSkill,
     };
   }
 
@@ -1199,10 +1271,18 @@
     };
     const primaryTone = primaryTip.tone || 'good';
     const histWord = state.lang === 'tr' ? 'Geçmiş' : 'History';
-    const primaryActionHtml = primaryTip.copyCmd
+    const primaryActions = Array.isArray(primaryTip.actions) && primaryTip.actions.length > 0
+      ? primaryTip.actions
+      : (primaryTip.copyCmd ? [{ cmd: primaryTip.copyCmd, label: primaryTip.copyLabel || 'Copy' }] : []);
+    const primaryActionHtml = primaryActions.length > 0
       ? `
         <div class="guidance-actions">
-          <button type="button" class="copy-cmd-btn mono" data-copy-cmd="${esc(primaryTip.copyCmd)}" title="${esc(primaryTip.copyCmd)}">${esc(primaryTip.copyLabel || 'Copy')}</button>
+          ${primaryActions
+            .map(
+              (a) =>
+                `<button type="button" class="copy-cmd-btn mono" data-copy-cmd="${esc(a.cmd)}" title="${esc(a.cmd)}">${esc(a.label || 'Copy')}</button>`
+            )
+            .join('')}
         </div>
       `
       : '';
@@ -2412,43 +2492,82 @@
       })
       .join('');
 
-    // 4. Skills (loaded first, then sorted by bodyTokens) + /handoff recommendation
+    // 4. Skills (loaded first, then quota-savers, then sorted by bodyTokens) + Quota-Saver Trio recommendations
+    const isQuotaSaverName = (n) => n === 'handoff' || n === 'caveman' || n === 'grill-me' || n === 'grilling';
     const sortedSkills = [...d.skills].sort(
-      (a, b) => Number(b.loaded) - Number(a.loaded) || b.bodyTokens - a.bodyTokens
+      (a, b) =>
+        Number(b.loaded) - Number(a.loaded) ||
+        Number(isQuotaSaverName(b.name)) - Number(isQuotaSaverName(a.name)) ||
+        b.bodyTokens - a.bodyTokens
     );
     const hasHandoff = sortedSkills.some((sk) => sk.name === 'handoff');
-    const handoffInstallCmd =
-      'curl --create-dirs -fsSL https://raw.githubusercontent.com/blx10/agy-handoff/main/skills/handoff/SKILL.md -o ~/.gemini/config/skills/handoff/SKILL.md';
+    const hasCaveman =
+      Boolean(snap.caveman?.installed) ||
+      sortedSkills.some((sk) => sk.name === 'caveman' || sk.scope === 'Plugin:caveman');
+    const hasGrillMe = sortedSkills.some((sk) => sk.name === 'grill-me' || sk.name === 'grilling');
     const isTrSkills = state.lang === 'tr';
-    const handoffBannerHtml = !hasHandoff
-      ? `
+
+    const recDefs = [];
+    if (!hasGrillMe) {
+      recDefs.push({
+        name: '/grill-me',
+        cmd: 'npx skills add mattpocock/skills --skill grill-me --skill grilling -g',
+        descTr: 'İşe başlamadan önce tasarım ağacındaki tüm belirsizlikleri soru-cevapla netleştirerek boşa kod/kota yakımını önler (mattpocock/skills).',
+        descEn: 'Interviews you upfront to resolve every design decision before coding, preventing dead-end rework and quota waste (mattpocock/skills).',
+      });
+    }
+    if (!hasCaveman) {
+      recDefs.push({
+        name: '/caveman',
+        cmd: 'agy plugin install https://github.com/JuliusBrussee/caveman',
+        descTr: 'Teknik içeriği koruyup gereksiz düzyazıyı keserek yanıt tokenlarını ve geçmiş şişmesini ~%65 azaltır (JuliusBrussee/caveman).',
+        descEn: 'Strips prose fluff while keeping all technical substance, cutting reply tokens and history growth by ~65% (JuliusBrussee/caveman).',
+      });
+    }
+    if (!hasHandoff) {
+      recDefs.push({
+        name: '/handoff',
+        cmd: 'curl --create-dirs -fsSL https://raw.githubusercontent.com/blx10/agy-handoff/main/skills/handoff/SKILL.md -o ~/.gemini/config/skills/handoff/SKILL.md',
+        descTr: '80K–120K faz sonlarında %70\'i beklemeden taze oturuma tek turda geçerek haftalık kotayı korur (blx10/agy-handoff · u/ChillHeadz).',
+        descEn: 'Preserves weekly quota by resuming in a fresh session in 1 turn at 80K–120K phase boundaries (blx10/agy-handoff · u/ChillHeadz).',
+      });
+    }
+
+    const recCardsHtml = recDefs
+      .map(
+        (rc) => `
         <div class="skill-rec-card">
           <div class="skill-rec-head">
-            <span class="item-name mono">/handoff</span>
+            <span class="item-name mono">${esc(rc.name)}</span>
             <span class="badge rec">${isTrSkills ? 'önerilen' : 'recommended'}</span>
           </div>
-          <div class="skill-rec-desc">${
-            isTrSkills
-              ? '80K–120K faz sonlarında %70\'i beklemeden taze oturuma tek turda geçerek haftalık kotayı korur (github.com/blx10/agy-handoff · u/ChillHeadz).'
-              : 'Preserves weekly quota by resuming in a fresh session in 1 turn at 80K–120K phase boundaries (github.com/blx10/agy-handoff · u/ChillHeadz).'
-          }</div>
+          <div class="skill-rec-desc">${esc(isTrSkills ? rc.descTr : rc.descEn)}</div>
           <div class="skill-rec-actions">
-            <button type="button" class="copy-cmd-btn mono" data-copy-cmd="${esc(handoffInstallCmd)}" title="${esc(handoffInstallCmd)}">${
+            <button type="button" class="copy-cmd-btn mono" data-copy-cmd="${esc(rc.cmd)}" title="${esc(rc.cmd)}">${
               isTrSkills ? 'Kurulum komutunu kopyala' : 'Copy install command'
             }</button>
           </div>
         </div>
       `
-      : '';
+      )
+      .join('');
+
+    const quotaSaverBadgeFor = (name) => {
+      if (name === 'handoff') return isTrSkills ? 'kota koruyucu · devir' : 'quota-saver · handoff';
+      if (name === 'caveman') return isTrSkills ? 'kota koruyucu · ~%65 çıktı' : 'quota-saver · ~65% output';
+      if (name === 'grill-me' || name === 'grilling') return isTrSkills ? 'kota koruyucu · net plan' : 'quota-saver · plan clarity';
+      return '';
+    };
+
     $('sec-skills').classList.toggle('hidden', false);
     visibleSections++;
     $('count-skills').textContent = String(sortedSkills.length);
     $('body-skills').innerHTML =
-      handoffBannerHtml +
+      recCardsHtml +
       sortedSkills
         .map((sk) => {
           const canOpen = sk.path && allowed[sk.path];
-          const isHandoffRow = sk.name === 'handoff';
+          const qsTag = quotaSaverBadgeFor(sk.name);
           const tokLabel = sk.loaded
             ? `${fmtTok(sk.indexTokens)} idx · ${fmtTok(sk.bodyTokens)} read`
             : `${fmtTok(sk.indexTokens)} idx · ${fmtTok(sk.bodyTokens)} def`;
@@ -2457,7 +2576,7 @@
               <div class="item-main">
                 <span class="item-name">${esc(sk.name)}</span>
                 <span class="badge">${esc(sk.scope)}</span>
-                ${isHandoffRow ? `<span class="badge loaded">${isTrSkills ? 'kota koruyucu' : 'quota-saver'}</span>` : ''}
+                ${qsTag ? `<span class="badge loaded">${esc(qsTag)}</span>` : ''}
                 ${sk.loaded ? '<span class="badge loaded">loaded</span>' : ''}
               </div>
               <div class="item-right">

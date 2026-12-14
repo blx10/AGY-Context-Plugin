@@ -33,9 +33,16 @@ agy plugin install ./tui/context-tui
 
 Or copy `tui/context-tui` manually to `~/.gemini/config/plugins/context-tui`.
 
-*(Recommended)* Install the companion **[/handoff skill (`blx10/agy-handoff`)](https://github.com/blx10/agy-handoff)** (credit: [u/ChillHeadz](https://www.reddit.com/r/google_antigravity/comments/1yigw49/comment/19tz5e7rd74kl/)) so `80K–120K` / `120K–200K` / `200K+` advisories pair directly with `/handoff`:
+*(Recommended)* Install the **Quota-Saver Trio** detected by live TUI advisories:
 
 ```bash
+# 1. Upfront design clarity (/grill-me — mattpocock/skills)
+npx skills add mattpocock/skills --skill grill-me --skill grilling -g
+
+# 2. ~65% leaner replies (/caveman — JuliusBrussee/caveman)
+agy plugin install https://github.com/JuliusBrussee/caveman
+
+# 3. 1-turn 80K–120K phase handoff (/handoff — blx10/agy-handoff, credit: u/ChillHeadz)
 curl --create-dirs -fsSL https://raw.githubusercontent.com/blx10/agy-handoff/main/skills/handoff/SKILL.md \
   -o ~/.gemini/config/skills/handoff/SKILL.md
 ```

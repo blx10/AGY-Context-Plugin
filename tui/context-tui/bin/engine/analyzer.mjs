@@ -896,9 +896,25 @@ export async function scanCustomizations(appData, workspaceUris = [], readFileRe
   }
 
   // --- 2. Skills (Progressive Disclosure) ---
+  const homeDir = homedir();
+  const ancestorSkillDirs = [];
+  for (const w of workspaceDirs) {
+    let cur = resolvePath(w);
+    for (let depth = 0; depth < 12 && cur; depth++) {
+      if (cur !== resolvePath(w) && cur !== homeDir) {
+        ancestorSkillDirs.push({ dir: join(cur, '.agents', 'skills'), scope: 'Workspace' });
+      }
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
   const skillRoots = [
     ...workspaceDirs.map((w) => ({ dir: join(w, '.agents', 'skills'), scope: 'Workspace' })),
+    ...ancestorSkillDirs,
     { dir: join(configDir, 'skills'), scope: 'Global' },
+    { dir: join(homeDir, '.agents', 'skills'), scope: 'Global' },
+    { dir: join(homeDir, '.gemini', 'skills'), scope: 'Global' },
     ...plugins.flatMap((p) => {
       const list = [{ dir: join(p.path, 'skills'), scope: `Plugin:${p.name}` }];
       if (existsSync(join(p.path, 'SKILL.md'))) {
@@ -930,8 +946,9 @@ export async function scanCustomizations(appData, workspaceUris = [], readFileRe
     seenSkillPaths.add(real);
 
     const desc = meta.description || '';
-    // System prompt lists `- <name> (<path>): <description>`
-    const indexTokens = estTextTokens(`- ${name} (${skillFile}): ${desc}`);
+    const disabledModelInv = String(meta['disable-model-invocation'] || '').toLowerCase() === 'true';
+    // System prompt lists `- <name> (<path>): <description>` unless disable-model-invocation is true
+    const indexTokens = disabledModelInv ? 0 : estTextTokens(`- ${name} (${skillFile}): ${desc}`);
     const bodyTokens = estTextTokens(body);
     const loaded = readFileRealPaths.has(real);
 
@@ -1587,7 +1604,7 @@ function computeCavemanSavings(steps, customizations) {
     (r) => r.scope === 'Plugin:caveman' && r.loaded
   );
   const cavemanSkills = (customizations.skills || []).filter(
-    (s) => s.scope === 'Plugin:caveman'
+    (s) => s.scope === 'Plugin:caveman' || s.name === 'caveman' || s.name.startsWith('caveman-')
   );
 
   const installed = Boolean(cavemanPlugin || cavemanRule || cavemanSkills.length > 0);

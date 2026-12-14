@@ -1073,32 +1073,69 @@ function renderDrillDownSections(snap, width, S, state, t) {
     }
   }
 
-  // [7] Skills (+ /handoff recommendation when missing)
+  // [7] Skills (+ Quota-Saver Trio recommendations when missing)
   const skillsList = Array.isArray(d.skills) ? d.skills : [];
   const hasHandoff = skillsList.some((sk) => sk.name === 'handoff');
-  if (skillsList.length > 0 || !hasHandoff) {
+  const hasCaveman =
+    Boolean(snap.caveman?.installed) ||
+    skillsList.some((sk) => sk.name === 'caveman' || sk.scope === 'Plugin:caveman');
+  const hasGrillMe = skillsList.some((sk) => sk.name === 'grill-me' || sk.name === 'grilling');
+  const isTrSk = state.lang === 'tr';
+  const missingRecs = [];
+  if (!hasGrillMe) {
+    missingRecs.push({
+      name: '/grill-me',
+      note: isTrSk
+        ? '[önerilen · tasarım netleştirme — mattpocock/skills]'
+        : '[recommended · upfront design clarity — mattpocock/skills]',
+      cmd: 'npx skills add mattpocock/skills --skill grill-me --skill grilling -g',
+    });
+  }
+  if (!hasCaveman) {
+    missingRecs.push({
+      name: '/caveman',
+      note: isTrSk
+        ? '[önerilen · ~%65 kısa çıktı — JuliusBrussee/caveman]'
+        : '[recommended · ~65% leaner replies — JuliusBrussee/caveman]',
+      cmd: 'agy plugin install https://github.com/JuliusBrussee/caveman',
+    });
+  }
+  if (!hasHandoff) {
+    missingRecs.push({
+      name: '/handoff',
+      note: isTrSk
+        ? '[önerilen · 80K–120K faz devri — blx10/agy-handoff]'
+        : '[recommended · 80K–120K phase resume — blx10/agy-handoff]',
+      cmd: 'agy plugin install https://github.com/blx10/agy-handoff',
+    });
+  }
+  if (skillsList.length > 0 || missingRecs.length > 0) {
     const isOpen = open.has('7');
-    const isTrSk = state.lang === 'tr';
-    const hdrCount = hasHandoff ? `${skillsList.length}` : `${skillsList.length} · +/handoff`;
+    const hdrCount =
+      missingRecs.length === 0
+        ? `${skillsList.length}`
+        : `${skillsList.length} · +${missingRecs.map((r) => r.name).join(' ')}`;
     lines.push(sectionHeader('7', t('secSkills'), hdrCount, isOpen, width, S));
     if (isOpen) {
-      if (!hasHandoff) {
-        lines.push(
-          `  ${S.yellow('★ /handoff')} ${S.gray(
-            isTrSk
-              ? '[önerilen · 80K–120K faz devri — github.com/blx10/agy-handoff]'
-              : '[recommended · 80K–120K phase resume — github.com/blx10/agy-handoff]'
-          )}`
-        );
-        lines.push(
-          `    ${S.cyan('agy plugin install https://github.com/blx10/agy-handoff')}`
-        );
+      for (const rc of missingRecs) {
+        lines.push(`  ${S.yellow(`★ ${rc.name}`)} ${S.gray(rc.note)}`);
+        lines.push(`    ${S.cyan(rc.cmd)}`);
       }
+      const isQs = (n) => n === 'handoff' || n === 'caveman' || n === 'grill-me' || n === 'grilling';
+      const qsBadge = (n) => {
+        if (n === 'handoff') return S.green(isTrSk ? ' [kota koruyucu · devir]' : ' [quota-saver · handoff]');
+        if (n === 'caveman') return S.green(isTrSk ? ' [kota koruyucu · ~%65 çıktı]' : ' [quota-saver · ~65% output]');
+        if (n === 'grill-me' || n === 'grilling') return S.green(isTrSk ? ' [kota koruyucu · net plan]' : ' [quota-saver · plan clarity]');
+        return '';
+      };
       const sorted = [...skillsList].sort(
-        (a, b) => Number(b.loaded) - Number(a.loaded) || b.bodyTokens - a.bodyTokens
+        (a, b) =>
+          Number(b.loaded) - Number(a.loaded) ||
+          Number(isQs(b.name)) - Number(isQs(a.name)) ||
+          b.bodyTokens - a.bodyTokens
       );
       for (const sk of sorted.slice(0, 20)) {
-        const qs = sk.name === 'handoff' ? S.green(isTrSk ? ' [kota koruyucu]' : ' [quota-saver]') : '';
+        const qs = qsBadge(sk.name);
         const ld = sk.loaded ? S.green(' [loaded]') : '';
         const tokLabel = sk.loaded
           ? `${fmtTok(sk.indexTokens)} idx · ${fmtTok(sk.bodyTokens)} read`
